@@ -314,7 +314,22 @@ enum MainMenu {
             item(menu, L("Copy"), #selector(NSText.copy(_:)), "c")
             item(menu, L("Paste"), #selector(NSText.paste(_:)), "v")
             item(menu, L("Delete"), #selector(NSText.delete(_:)), "")
+            item(menu, L("Duplicate"), #selector(CanvasView.duplicate(_:)), "d")
             item(menu, L("Select All"), #selector(NSText.selectAll(_:)), "a")
+        }
+        submenu(L("Arrange")) { menu in
+            item(menu, L("Bring Forward"), #selector(CanvasView.bringForward(_:)), "]")
+            item(menu, L("Send Backward"), #selector(CanvasView.sendBackward(_:)), "[")
+            item(menu, L("Bring to Front"), #selector(CanvasView.bringToFront(_:)), "]", [.command, .option])
+            item(menu, L("Send to Back"), #selector(CanvasView.sendToBack(_:)), "[", [.command, .option])
+            menu.addItem(.separator())
+            // One mark lines up with the image; several line up with each other.
+            for (tag, title) in [L("Align Left"), L("Align Centres"), L("Align Right"), L("Align Top"), L("Align Middles"), L("Align Bottom")].enumerated() {
+                menu.addItem(withTitle: title, action: #selector(CanvasView.alignMarks(_:)), keyEquivalent: "").tag = tag
+            }
+            menu.addItem(.separator())
+            item(menu, L("Distribute Horizontally"), #selector(CanvasView.distributeHorizontally(_:)), "")
+            item(menu, L("Distribute Vertically"), #selector(CanvasView.distributeVertically(_:)), "")
         }
         submenu(L("View")) { menu in
             item(menu, L("Zoom In"), #selector(EditorWindowController.zoomImageIn(_:)), "+")

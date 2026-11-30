@@ -227,6 +227,9 @@ struct CapturePane: View {
 
             Section(L("While Selecting")) {
                 SettingsToggle(title: L("Show the magnifier"), subtitle: L("Pixel-exact edges, right beside the pointer"), symbol: "plus.magnifyingglass", tint: Palette.Vivid.blue, isOn: $settings.showsMagnifier)
+                if settings.showsMagnifier {
+                    SettingsPicker(title: L("Magnifier zoom"), subtitle: L("Scroll while selecting to change it on the spot"), symbol: "magnifyingglass", tint: Palette.Vivid.blue, options: Settings.MagnifierZoom.allCases, label: \.title, selection: $settings.magnifierZoom)
+                }
                 SettingsToggle(title: L("Snap to window edges"), subtitle: L("Hold ⌘ while selecting to place freely either way."), symbol: "rectangle.dashed", tint: Palette.Vivid.orange, isOn: $settings.snapsToEdges)
                 SettingsPicker(title: L("Show the hint"), symbol: "text.bubble", tint: Palette.Vivid.gray, options: Settings.Hints.allCases, label: \.title, selection: $settings.selectionHints)
             }

@@ -34,6 +34,17 @@ private func click(_ view: NSView, at point: CGPoint, clicks: Int = 1) {
     view.mouseUp(with: mouse(.leftMouseUp, view, point, clicks: clicks))
 }
 
+/// One pixel's alpha, 0 to 255, counting from the top-left.
+private func alpha(of image: CGImage, x: Int, y: Int) -> UInt8 {
+    var pixel = [UInt8](repeating: 0, count: 4)
+    let ctx = CGContext(
+        data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+        space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    )!
+    ctx.draw(image, in: CGRect(x: -x, y: y - image.height + 1, width: image.width, height: image.height))
+    return pixel[3]
+}
+
 private func settle() { RunLoop.main.run(until: Date().addingTimeInterval(0.4)) }
 
 /// A fake app screenshot with a sidebar, a toolbar, text rows, and a button.
@@ -128,7 +139,7 @@ func editorHarness(to path: String) {
     model.setTool(.arrow)
     click(canvas, at: CGPoint(x: 300, y: 220))
     expect(model.selectedID == redactID, "a click inside a solid mark selects it")
-    drag(canvas, from: CGPoint(x: 300, y: 220), to: CGPoint(x: 300, y: 224))
+    drag(canvas, from: CGPoint(x: 300, y: 220), to: CGPoint(x: 300, y: 224), flags: .command)
     expect(model.annotations.first { $0.id == redactID }?.frame.minY == 190, "and once selected it drags")
     model.undo()
 
@@ -150,7 +161,7 @@ func editorHarness(to path: String) {
     model.setTool(.arrow)
     let arrowID = model.annotations[0].id
     let before = model.annotations[0].endpoints!
-    drag(canvas, from: CGPoint(x: 434, y: 275), to: CGPoint(x: 444, y: 265))
+    drag(canvas, from: CGPoint(x: 434, y: 275), to: CGPoint(x: 444, y: 265), flags: .command)
     let after = model.annotations[0].endpoints!
     expect(model.annotations[0].id == arrowID && abs(after.from.x - before.from.x - 10) < 0.01
         && abs(after.from.y - before.from.y + 10) < 0.01, "dragging an existing mark moves it")
@@ -182,6 +193,79 @@ func editorHarness(to path: String) {
     expect(model.annotations[0].color == .red, "dragging through the colour picker undoes as one step")
     model.selectedID = nil
     expect(model.style(for: .arrow).size == 10, "the tool remembers the last size picked")
+
+    // Colour, line width, and the rest carry from tool to tool where they mean the same thing.
+    model.setColor(.yellow)
+    model.setTool(.rectangle)
+    expect(model.style.color == .yellow, "a colour picked for the arrow carries to the rectangle")
+    expect(model.style.size == 10, "and so does its line width")
+    model.setStyle { $0.size = 3; $0.shadow = false }
+    expect(model.style(for: .arrow).size == 3 && model.style(for: .pen).size == 3, "a line width set on a rectangle reaches the arrow and pen")
+    expect(model.style(for: .text).size != 3 && model.style(for: .counter).size != 3, "but never becomes a font size or a step number's size")
+    expect(!model.style(for: .text).shadow, "the shadow switch carries too")
+    expect(model.style(for: .highlight).color == .yellow && model.style(for: .redact).color == .black,
+           "the highlighter and redaction keep their own colours")
+    model.setTool(.highlight)
+    model.setColor(.green)
+    expect(model.style(for: .arrow).color == .yellow, "and a highlighter colour stays with the highlighter")
+    model.setTool(.arrow)
+    model.setColor(.red)
+    model.setStyle { $0.size = 10; $0.shadow = true }
+
+    // [ and ] step through the size presets.
+    model.stepSize(up: true)
+    expect(model.style.size == 12, "] steps the size up to the next preset")
+    model.stepSize(up: false)
+    model.stepSize(up: false)
+    expect(model.style.size == 8, "[ steps it down")
+    model.setStyle { $0.size = 10 }
+
+    // Nudging with the arrow keys undoes as one step.
+    click(canvas, at: CGPoint(x: 444, y: 265))
+    let nudgeStart = model.annotations[0].endpoints!.from
+    let nudgeUndoDepth = model.canUndo
+    for _ in 0 ..< 5 { model.nudgeSelection(by: CGPoint(x: 1, y: 0)) }
+    expect(model.annotations[0].endpoints!.from.x == nudgeStart.x + 5, "arrow keys nudge the selection")
+    model.undo()
+    expect(model.annotations[0].endpoints!.from == nudgeStart && model.canUndo == nudgeUndoDepth, "five nudges undo as one step")
+
+    // ⌘D duplicates the selection, a little offset, and selects the copy.
+    click(canvas, at: CGPoint(x: 444, y: 265))
+    let beforeDuplicate = model.annotations.count
+    canvas.duplicate(nil)
+    expect(model.annotations.count == beforeDuplicate + 1 && model.selectedID != arrowID, "⌘D duplicates the selected mark and selects the copy")
+    expect(model.selected?.endpoints?.from == nudgeStart + CGPoint(x: 12, y: 12), "the copy sits a little down and right")
+    model.undo()
+    expect(model.annotations.count == beforeDuplicate, "and undo removes the copy")
+
+    // Option-drag leaves the original and moves a copy; an option-click alone adds nothing.
+    model.setTool(.select)
+    drag(canvas, from: CGPoint(x: 444, y: 265), to: CGPoint(x: 464, y: 265), flags: .option)
+    expect(model.annotations.count == beforeDuplicate + 1, "option-drag makes a copy")
+    expect(model.annotations.first { $0.id == arrowID }?.endpoints?.from == nudgeStart, "and leaves the original where it was")
+    model.undo()
+    canvas.mouseDown(with: mouse(.leftMouseDown, canvas, CGPoint(x: 444, y: 265), flags: .option))
+    canvas.mouseUp(with: mouse(.leftMouseUp, canvas, CGPoint(x: 444, y: 265), flags: .option))
+    expect(model.annotations.count == beforeDuplicate && model.selectedID == arrowID, "an option-click without a drag copies nothing")
+    model.selectedID = nil
+    model.setTool(.arrow)
+
+    // Typing undo belongs to the text field alone, so Esc and then ⌘Z can't reach a freed field.
+    model.setTool(.text)
+    canvas.mouseDown(with: mouse(.leftMouseDown, canvas, CGPoint(x: 60, y: 60)))
+    if let editor = canvas.subviews.compactMap({ $0 as? NSTextView }).first {
+        editor.insertText("Typo", replacementRange: NSRange(location: NSNotFound, length: 0))
+        expect(editor.undoManager != nil && editor.undoManager !== canvas.window?.undoManager,
+               "a text field keeps its typing undo to itself")
+        canvas.commitText()
+        expect(canvas.window?.undoManager?.canUndo != true, "closing it leaves nothing behind on the window's undo stack")
+        let marksBefore = model.annotations.count
+        canvas.undo(nil)
+        expect(model.annotations.count == marksBefore - 1, "⌘Z after closing a text field undoes the label, without crashing")
+    } else {
+        expect(false, "the text tool opens an editor for the undo check")
+    }
+    model.setTool(.arrow)
 
     // Per-tool styles and the new tools.
     model.setTool(.rectangle)
@@ -274,6 +358,193 @@ func editorHarness(to path: String) {
     frameView.cacheDisplay(in: frameView.bounds, to: rep)
     if let image = rep.cgImage { write(image, scale: 2, to: path) }
     if let flat { write(flat, scale: 2, to: path.replacingOccurrences(of: ".png", with: "-export.png")) }
+
+    // Several marks at once.
+    print("several marks")
+    model.perform { $0.removeAll() }
+    model.setTool(.rectangle)
+    drag(canvas, from: CGPoint(x: 60, y: 60), to: CGPoint(x: 140, y: 120), flags: .command)
+    drag(canvas, from: CGPoint(x: 250, y: 80), to: CGPoint(x: 300, y: 160), flags: .command)
+    drag(canvas, from: CGPoint(x: 420, y: 40), to: CGPoint(x: 520, y: 100), flags: .command)
+    let ids = model.annotations.map(\.id)
+    model.setTool(.select)
+    click(canvas, at: CGPoint(x: 60, y: 90))
+    canvas.mouseDown(with: mouse(.leftMouseDown, canvas, CGPoint(x: 250, y: 120), flags: .shift))
+    canvas.mouseUp(with: mouse(.leftMouseUp, canvas, CGPoint(x: 250, y: 120), flags: .shift))
+    expect(model.selectedIDs == Set(ids.prefix(2)), "shift-click adds a second mark to the selection")
+    drag(canvas, from: CGPoint(x: 60, y: 90), to: CGPoint(x: 80, y: 90), flags: .command)
+    expect(model.annotations[0].frame.minX == 80 && model.annotations[1].frame.minX == 270 && model.annotations[2].frame.minX == 420,
+           "dragging one of them moves both, and only them")
+    model.undo()
+    model.select(Array(ids.prefix(2)))
+    model.setColor(.blue)
+    expect(model.annotations[0].color == .blue && model.annotations[1].color == .blue && model.annotations[2].color != .blue,
+           "a colour applies to every selected mark")
+    model.undo()
+    model.selectedID = nil
+    drag(canvas, from: CGPoint(x: 40, y: 20), to: CGPoint(x: 320, y: 200))
+    expect(model.selectedIDs == Set(ids.prefix(2)), "a selection box picks up the marks it touches")
+    canvas.selectAll(nil)
+    expect(model.selectedIDs == Set(ids), "Select All selects every mark")
+    model.distribute(horizontally: true)
+    let gaps = zip(model.annotations, model.annotations.dropFirst()).map { $1.frame.minX - $0.frame.maxX }
+    expect(gaps.count == 2 && abs(gaps[0] - gaps[1]) < 0.01, "Distribute Horizontally evens out the gaps")
+    model.align(.top)
+    expect(Set(model.annotations.map(\.frame.minY)).count == 1, "Align Top lines their tops up")
+    model.undo(); model.undo()
+    expect(model.annotations.map(\.frame.minX) == [60, 250, 420], "and undo takes both back")
+    model.selectedID = ids[0]
+    model.align(.centerX)
+    expect(abs(model.annotations[0].frame.midX - 310) < 0.01, "one mark aligns to the middle of the image")
+    model.undo()
+    model.selectedID = ids[0]
+    model.arrange(.front)
+    expect(model.annotations.last?.id == ids[0], "Bring to Front puts it on top")
+    model.arrange(.backward)
+    expect(model.annotations[1].id == ids[0], "Send Backward takes it down one")
+    model.arrange(.back)
+    expect(model.annotations.first?.id == ids[0], "Send to Back puts it at the bottom")
+    canvas.selectAll(nil)
+    canvas.delete(nil)
+    expect(model.annotations.isEmpty, "Delete removes every selected mark")
+    model.undo()
+
+    // Snapping a move to another mark's edge, or the image's centre.
+    model.selectedID = nil
+    func frame(_ id: UUID) -> CGRect { model.annotations.first { $0.id == id }!.frame }
+    drag(canvas, from: CGPoint(x: 250, y: 120), to: CGPoint(x: 367, y: 120))
+    expect(abs(frame(ids[1]).maxX - 420) < 0.01, "a moved mark's edge snaps to the next mark's edge")
+    drag(canvas, from: CGPoint(x: 370, y: 120), to: CGPoint(x: 372, y: 120), flags: .command)
+    expect(abs(frame(ids[1]).minX - 372) < 0.01, "holding ⌘ moves it freely")
+    drag(canvas, from: CGPoint(x: 372, y: 120), to: CGPoint(x: 287, y: 120))
+    expect(abs(frame(ids[1]).midX - 310) < 0.01, "and its centre snaps to the image's centre")
+
+    // Renders mid-drag: a move lined up with the image's centre, and a shape's size as it's drawn.
+    func snapshot(_ suffix: String) {
+        settle()
+        window.displayIfNeeded()
+        if let frameView = window.contentView?.superview,
+           let rep = frameView.bitmapImageRepForCachingDisplay(in: frameView.bounds) {
+            frameView.cacheDisplay(in: frameView.bounds, to: rep)
+            if let image = rep.cgImage { write(image, scale: 2, to: path.replacingOccurrences(of: ".png", with: "-\(suffix).png")) }
+        }
+    }
+    let middle = frame(ids[1])
+    drag(canvas, from: CGPoint(x: middle.minX, y: 120), to: CGPoint(x: middle.minX + 1, y: 121), release: false)
+    snapshot("guides")
+    canvas.mouseUp(with: mouse(.leftMouseUp, canvas, CGPoint(x: middle.minX + 1, y: 121)))
+    model.setTool(.rectangle)
+    drag(canvas, from: CGPoint(x: 80, y: 200), to: CGPoint(x: 230, y: 300), flags: .command, release: false)
+    snapshot("measure")
+    canvas.mouseUp(with: mouse(.leftMouseUp, canvas, CGPoint(x: 230, y: 300)))
+    model.undo()
+    model.setTool(.select)
+    canvas.selectAll(nil)
+    snapshot("selected")
+    model.selectedID = nil
+
+    // Copying marks out and pasting them back.
+    let clipboard = NSPasteboard(name: NSPasteboard.Name("shotput-dev.marks"))
+    clipboard.clearContents()
+    clipboard.setData(Data([0]), forType: .png)
+    model.selectedID = ids[0]
+    canvas.addSelectedMarks(to: clipboard)
+    let copied = clipboard.data(forType: CanvasView.marksType).flatMap { try? JSONDecoder().decode([Annotation].self, from: $0) }
+    expect(copied?.count == 1 && clipboard.data(forType: .png) != nil, "⌘C puts the selected mark on the clipboard beside the image")
+    if let copied {
+        model.paste(copied)
+        expect(model.annotations.count == 4 && model.selected?.frame.minX == copied[0].frame.minX + 12,
+               "pasting where the mark already is steps the copy aside")
+        model.paste(copied)
+        expect(model.selected?.frame.minX == copied[0].frame.minX + 24, "and the next paste steps further")
+    }
+    clipboard.releaseGlobally()
+
+    // Recent colours and text alignment.
+    model.setColor(Ink(hex: 0x123456))
+    model.setColor(Ink(hex: 0x654321), coalesce: "picker")
+    model.setColor(Ink(hex: 0x765432), coalesce: "picker")
+    model.setColor(.red)
+    expect(model.recentColors.prefix(2) == [Ink(hex: 0x765432), Ink(hex: 0x123456)],
+           "custom colours are kept, and a drag through the picker counts once")
+    var centred = MarkStyle.defaults(for: .text)
+    centred.alignment = .center
+    let attributes = TextMetrics.attributes(centred)
+    expect((attributes[.paragraphStyle] as? NSParagraphStyle)?.alignment == .center, "centred text is laid out centred")
+    model.selectedID = nil
+
+    // Text wrapping.
+    print("text wrapping")
+    model.perform { $0.removeAll() }
+    let magnification = canvas.enclosingScrollView?.magnification ?? 1
+    model.setTool(.text)
+    canvas.mouseDown(with: mouse(.leftMouseDown, canvas, CGPoint(x: 420, y: 40)))
+    canvas.subviews.compactMap { $0 as? NSTextView }.first?.string = "A label long enough to reach the edge of the screenshot"
+    canvas.commitText()
+    let wrapped = model.annotations.last
+    let oneLine = TextMetrics.textSize("A", model.style(for: .text)).height
+    expect(wrapped?.wrapWidth != nil && (wrapped?.frame.maxX ?? .infinity) <= 621, "text typed near the right edge wraps to stay on the image")
+    expect((wrapped?.frame.height ?? 0) > oneLine * 1.8, "onto more than one line")
+    canvas.mouseDown(with: mouse(.leftMouseDown, canvas, CGPoint(x: 60, y: 220)))
+    canvas.subviews.compactMap { $0 as? NSTextView }.first?.string = "Short"
+    canvas.commitText()
+    expect(model.annotations.last?.wrapWidth == nil, "short text keeps no wrap width")
+    if let wrapped {
+        model.selectedID = wrapped.id
+        let handle = CGPoint(x: wrapped.frame.maxX + 4 / magnification, y: wrapped.frame.midY)
+        drag(canvas, from: handle, to: handle - CGPoint(x: 60, y: 0))
+        let narrower = model.annotations.first { $0.id == wrapped.id }
+        expect((narrower?.wrapWidth ?? .infinity) < wrapped.wrapWidth! - 50, "dragging the right-edge handle narrows the wrap")
+        expect((narrower?.frame.height ?? 0) > wrapped.frame.height, "and the text grows taller to fit")
+        if let narrower {
+            let point = CGPoint(x: narrower.frame.maxX + 4 / magnification, y: narrower.frame.midY)
+            click(canvas, at: point, clicks: 2)
+            expect(model.annotations.first { $0.id == wrapped.id }?.wrapWidth == nil, "double clicking the handle unwraps it")
+        }
+        model.undo()
+    }
+
+    // Drawing past the edge of the screenshot.
+    print("drawing past the edge")
+    model.perform { $0.removeAll() }
+    model.selectedID = nil
+    model.setTool(.rectangle)
+    drag(canvas, from: CGPoint(x: 0, y: 0), to: CGPoint(x: 620, y: 360))
+    expect(model.canvas == model.imageBounds, "a box around the whole image adds no transparent border")
+    model.perform { $0.removeAll() }
+    drag(canvas, from: CGPoint(x: 540, y: 280), to: CGPoint(x: 690, y: 410))
+    expect(model.canvas.maxX > 690 && model.canvas.maxY > 410, "a rectangle drawn past the corner grows the canvas")
+    let extended = AnnotationRenderer().flatten(base: model.base, scale: 2, annotations: model.annotations, outputScale: 2)
+    expect((extended?.width ?? 0) > 1240 && (extended?.height ?? 0) > 720, "and the export takes it in")
+    expect(extended.map { alpha(of: $0, x: $0.width - 3, y: 3) == 0 } ?? false, "transparent where there's no screenshot")
+    expect(extended.map { alpha(of: $0, x: 20, y: 20) == 255 } ?? false, "with the screenshot itself still opaque")
+    if let clip = canvas.superview {
+        model.setTool(.arrow)
+        drag(clip, from: CGPoint(x: -24, y: 120), to: CGPoint(x: 90, y: 120))
+        expect(model.annotations.last?.endpoints?.from.x == -24, "dragging in the space beside the image draws there")
+        expect(model.canvas.minX < -24, "and grows the canvas to the left")
+    }
+    model.setTool(.redact)
+    drag(canvas, from: CGPoint(x: -10, y: 300), to: CGPoint(x: 40, y: 340))
+    expect((model.annotations.last?.frame.minX ?? -1) >= 0, "a redaction starts on the image, not beside it")
+    model.selectedID = nil
+    settle()
+    window.displayIfNeeded()
+    settle()
+    if let frameView = window.contentView?.superview,
+       let rep = frameView.bitmapImageRepForCachingDisplay(in: frameView.bounds) {
+        frameView.cacheDisplay(in: frameView.bounds, to: rep)
+        if let image = rep.cgImage { write(image, scale: 2, to: path.replacingOccurrences(of: ".png", with: "-past-edge.png")) }
+    }
+    if let extended = AnnotationRenderer().flatten(base: model.base, scale: 2, annotations: model.annotations, outputScale: 2) {
+        write(extended, scale: 2, to: path.replacingOccurrences(of: ".png", with: "-past-edge-export.png"))
+    }
+    model.beginCrop()
+    model.crop?.rect = CGRect(x: 0, y: 0, width: 600, height: 340)
+    model.applyCrop()
+    expect(model.canvas == model.imageBounds, "a crop cuts what reached past the edge instead of growing back")
+    model.undo()
+    model.setTool(.arrow)
     drawingChecks(expect, render: path.replacingOccurrences(of: ".png", with: "-curves.png"))
     print(failures == 0 ? "all checks passed" : "\(failures) check(s) failed")
 }

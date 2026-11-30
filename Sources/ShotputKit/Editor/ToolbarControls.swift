@@ -189,6 +189,10 @@ struct StyleControls: View {
                 ForEach(TextStyle.allCases, id: \.self) { Text($0.title).tag($0) }
             }
             .pickerStyle(.inline)
+            Picker(L("Alignment"), selection: binding(\.alignment)) {
+                ForEach(TextAlign.allCases, id: \.self) { Label($0.title, systemImage: $0.symbol).tag($0) }
+            }
+            .pickerStyle(.inline)
         } label: {
             (style.text == .pill ? Icon.textLabel : style.text == .outlined ? Icon.textOutlined : Icon.text).view(size: 13)
         }
@@ -263,34 +267,42 @@ private struct ColorWell: View {
         .help(String(format: L("Colour: %@"), model.style.color.name))
         .accessibilityLabel(L("Colour"))
         .popover(isPresented: $open, arrowEdge: .bottom) {
-            Swatches(model: model)
+            Swatches(model: model, sample: sample)
+        }
+    }
+
+    /// The system eyedropper: picks a colour from anywhere on screen, the screenshot included.
+    private func sample() {
+        open = false
+        NSColorSampler().show { color in
+            guard let color else { return }
+            model.setColor(Ink(color))
         }
     }
 
     private struct Swatches: View {
         @ObservedObject var model: EditorModel
+        let sample: () -> Void
 
         var body: some View {
             VStack(alignment: .leading, spacing: 10) {
                 LazyVGrid(columns: Array(repeating: GridItem(.fixed(26), spacing: 6), count: 5), spacing: 6) {
                     ForEach(Array(Ink.palette.enumerated()), id: \.offset) { index, ink in
-                        Button { model.setColor(ink) } label: {
-                            ZStack {
-                                Circle().strokeBorder(Color.primary, lineWidth: 2).opacity(model.style.color == ink ? 1 : 0)
-                                Circle()
-                                    .fill(Color(nsColor: ink.nsColor))
-                                    .overlay(Circle().strokeBorder(Color.primary.opacity(0.18), lineWidth: 0.5))
-                                    .padding(4)
-                            }
-                            .frame(width: 26, height: 26)
-                            .contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .help("\(ink.name)  \((index + 1) % 10)")
-                        .accessibilityLabel(ink.name)
+                        swatch(ink, help: "\(ink.name)  \((index + 1) % 10)")
                     }
                 }
+                if !model.recentColors.isEmpty {
+                    HStack(spacing: 6) {
+                        ForEach(model.recentColors, id: \.self) { ink in swatch(ink, help: ink.name) }
+                    }
+                    .accessibilityLabel(L("Recent colours"))
+                }
                 Divider()
+                Button(action: sample) {
+                    Label(L("Pick from screen"), systemImage: "eyedropper")
+                }
+                .buttonStyle(.borderless)
+                .font(.callout)
                 ColorPicker(L("Custom colour…"), selection: Binding(
                     get: { Color(nsColor: model.style.color.nsColor) },
                     set: { model.setColor(Ink(NSColor($0)), coalesce: "picker") }
@@ -298,6 +310,23 @@ private struct ColorWell: View {
                 .font(.callout)
             }
             .padding(12)
+        }
+
+        private func swatch(_ ink: Ink, help: String) -> some View {
+            Button { model.setColor(ink) } label: {
+                ZStack {
+                    Circle().strokeBorder(Color.primary, lineWidth: 2).opacity(model.style.color == ink ? 1 : 0)
+                    Circle()
+                        .fill(Color(nsColor: ink.nsColor))
+                        .overlay(Circle().strokeBorder(Color.primary.opacity(0.18), lineWidth: 0.5))
+                        .padding(4)
+                }
+                .frame(width: 26, height: 26)
+                .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .help(help)
+            .accessibilityLabel(ink.name)
         }
     }
 }

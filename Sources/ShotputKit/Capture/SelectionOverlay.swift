@@ -98,7 +98,8 @@ private final class OverlayPanel: NSPanel {
 final class OverlayView: NSView {
     private static let snapDistance: CGFloat = 7
     private static let loupeSize: CGFloat = 116
-    private static let loupeZoom: CGFloat = 6
+    /// The zoom the loupe is drawn at now. Settings holds the choice; scrolling changes it.
+    private var loupeZoom: CGFloat = 0
 
     private unowned let overlay: SelectionOverlay
     private let shot: DisplayShot
@@ -199,12 +200,8 @@ final class OverlayView: NSView {
         loupeImage.magnificationFilter = .nearest
         loupeImage.bounds = bounds
         loupeImage.position = CGPoint(x: size / 2, y: size / 2)
-        loupeImage.transform = CATransform3DMakeScale(Self.loupeZoom, Self.loupeZoom, 1)
         loupeClip.addSublayer(loupeImage)
-        let cell = Self.loupeZoom
-        reticle.path = CGPath(
-            rect: CGRect(x: size / 2 - cell / 2, y: size / 2 - cell / 2, width: cell, height: cell), transform: nil
-        )
+        applyLoupeZoom()
         reticle.fillColor = nil
         reticle.strokeColor = accent
         reticle.lineWidth = 1
@@ -260,6 +257,36 @@ final class OverlayView: NSView {
         setPointerChromeHidden(true)
         refresh()
     }
+
+    /// Scales the loupe to the zoom in Settings, and outlines the one point under the pointer.
+    private func applyLoupeZoom() {
+        let zoom = Settings.shared.magnifierZoom.factor
+        guard zoom != loupeZoom else { return }
+        loupeZoom = zoom
+        let size = Self.loupeSize
+        withoutAnimation {
+            loupeImage.transform = CATransform3DMakeScale(zoom, zoom, 1)
+            reticle.path = CGPath(
+                rect: CGRect(x: size / 2 - zoom / 2, y: size / 2 - zoom / 2, width: zoom, height: zoom), transform: nil
+            )
+        }
+    }
+
+    /// Scrolling while selecting zooms the loupe in or out, and remembers it for next time.
+    override func scrollWheel(with event: NSEvent) {
+        guard overlay.mode != .window, Settings.shared.showsMagnifier, !loupe.isHidden else { return }
+        // Trackpads send a stream of small deltas; take one step per gesture's worth of scroll.
+        scrollAccumulator += event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * 10
+        guard abs(scrollAccumulator) >= 12 else { return }
+        let levels = Settings.MagnifierZoom.allCases
+        let index = levels.firstIndex(of: Settings.shared.magnifierZoom) ?? 1
+        let next = scrollAccumulator > 0 ? min(index + 1, levels.count - 1) : max(index - 1, 0)
+        scrollAccumulator = 0
+        Settings.shared.magnifierZoom = levels[next]
+        applyLoupeZoom()
+    }
+
+    private var scrollAccumulator: CGFloat = 0
 
     private func setPointerChromeHidden(_ hidden: Bool) {
         withoutAnimation {
@@ -430,6 +457,8 @@ final class OverlayView: NSView {
         let snap = snapped(raw, enabled: snapping)
         pointer = snap.point
         setPointerChromeHidden(false)
+        // Another display's overlay may have changed the zoom by scrolling.
+        applyLoupeZoom()
         withoutAnimation {
             let accent = Palette.accent.cgColor
             let plain = NSColor.white.withAlphaComponent(0.7).cgColor

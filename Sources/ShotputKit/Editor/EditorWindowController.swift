@@ -196,7 +196,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
             width: scrollView.bounds.width - Self.margin * 2,
             height: scrollView.bounds.height - Self.margin * 2 - Self.bottomReserve
         )
-        let image = model.size
+        // Marks drawn past the image's edge are part of what's being fitted.
+        let image = canvas.contentRect.size
         guard image.width > 0, image.height > 0, available.width > 0, available.height > 0 else { return }
         scrollView.magnification = min(1, available.width / image.width, available.height / image.height)
         fitsWindow = true
@@ -405,6 +406,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
     @objc func copy(_ sender: Any?) {
         guard let png = commitToCapture() else { return }
         Output.copyToClipboard(png)
+        // Selected marks ride along, so ⌘V in this editor or another pastes them as marks.
+        canvas.addSelectedMarks(to: .general)
         if Settings.shared.editorClosesOnCopy {
             close()
         } else {
@@ -647,15 +650,31 @@ private final class CenteringClipView: NSClipView {
         var rect = proposed
         let magnification = (superview as? NSScrollView)?.magnification ?? 1
         let size = document.frame.size
+        // The image plus any marks past its edge: everything there is to scroll to.
+        let content = (document as? CanvasView)?.contentRect ?? CGRect(origin: .zero, size: size)
         let availableHeight = rect.height - bottomReserve / magnification
 
-        rect.origin.x = size.width <= rect.width
-            ? (size.width - rect.width) / 2
-            : min(max(rect.origin.x, 0), size.width - rect.width)
-        rect.origin.y = size.height <= availableHeight
-            ? (size.height - availableHeight) / 2
-            : min(max(rect.origin.y, 0), size.height - availableHeight)
+        // When it all fits, the image sits in the middle, nudged only as far as it takes to keep
+        // marks past its edge in view. When it doesn't, scroll anywhere across it.
+        func origin(_ proposed: CGFloat, centred: CGFloat, low: CGFloat, high: CGFloat, visible: CGFloat) -> CGFloat {
+            high - low <= visible
+                ? min(max(centred, high - visible), low)
+                : min(max(proposed, low), high - visible)
+        }
+        rect.origin.x = origin(rect.origin.x, centred: (size.width - rect.width) / 2,
+                               low: content.minX, high: content.maxX, visible: rect.width)
+        rect.origin.y = origin(rect.origin.y, centred: (size.height - availableHeight) / 2,
+                               low: content.minY, high: content.maxY, visible: availableHeight)
         return rect
+    }
+
+    // The space around the image is canvas too: marks can be drawn there.
+    private var canvas: CanvasView? { documentView as? CanvasView }
+    override func mouseDown(with event: NSEvent) { canvas.map { $0.mouseDown(with: event) } ?? super.mouseDown(with: event) }
+    override func mouseDragged(with event: NSEvent) { canvas.map { $0.mouseDragged(with: event) } ?? super.mouseDragged(with: event) }
+    override func mouseUp(with event: NSEvent) { canvas.map { $0.mouseUp(with: event) } ?? super.mouseUp(with: event) }
+    override func resetCursorRects() {
+        if let canvas { addCursorRect(bounds, cursor: canvas.cursor) } else { super.resetCursorRects() }
     }
 }
 

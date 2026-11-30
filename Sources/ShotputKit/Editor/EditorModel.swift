@@ -21,7 +21,20 @@ final class EditorModel: ObservableObject {
 
     @Published private(set) var base: CGImage
     @Published private(set) var annotations: [Annotation] = []
-    @Published var selectedID: UUID? { didSet { adoptSelectionStyle() } }
+    /// The selected mark: the one the style controls show and the handles belong to.
+    @Published var selectedID: UUID? {
+        didSet {
+            if !keepsOtherSelection { otherSelection = [] }
+            adoptSelectionStyle()
+        }
+    }
+    /// Marks selected alongside `selectedID`, by shift-click, a selection box, or Select All.
+    /// Setting `selectedID` on its own selects just that one mark.
+    @Published private(set) var otherSelection: Set<UUID> = []
+    private var keepsOtherSelection = false
+    /// Custom colours used lately, newest first, for the colour popover.
+    @Published private(set) var recentColors: [Ink] = []
+    private var recentColorKey: String?
     @Published private(set) var tool: Tool
     /// The style the toolbar shows: the selected mark's, or else the current tool's.
     @Published private(set) var style: MarkStyle
@@ -39,9 +52,9 @@ final class EditorModel: ObservableObject {
     private var redoStack: [Snapshot] = []
     private var gesturePending = false
     private var gestureCheckpointed = false
-    /// Consecutive style changes with the same key, like dragging through the colour picker,
-    /// share one undo step.
-    private var styleCoalesceKey: String?
+    /// Consecutive changes with the same key, like dragging through the colour picker or holding
+    /// an arrow key, share one undo step.
+    private var coalesceKey: String?
     private var styles: [Tool: MarkStyle]
     private var toastDismissal: DispatchWorkItem?
     private let defaults = UserDefaults.standard
@@ -67,12 +80,30 @@ final class EditorModel: ObservableObject {
         self.styles = styles
         style = styles[tool] ?? .defaults(for: tool)
         snapsToEdges = defaults.object(forKey: "editor.snapsToEdges") as? Bool ?? true
+        if let data = defaults.data(forKey: "editor.recentColors"), let saved = try? JSONDecoder().decode([Ink].self, from: data) {
+            recentColors = saved
+        }
+        harmonizeSharedSettings()
     }
 
     /// Image size in points.
     var size: CGSize { CGSize(width: CGFloat(base.width) / scale, height: CGFloat(base.height) / scale) }
     var pixelSize: CGSize { CGSize(width: base.width, height: base.height) }
     var selected: Annotation? { annotations.first { $0.id == selectedID } }
+    /// Every selected mark's id, the main one included.
+    var selectedIDs: Set<UUID> {
+        guard let selectedID else { return [] }
+        let live = Set(annotations.map(\.id))
+        return otherSelection.union([selectedID]).intersection(live)
+    }
+    /// The selected marks, bottom to top.
+    var selectedMarks: [Annotation] {
+        let ids = selectedIDs
+        return annotations.filter { ids.contains($0.id) }
+    }
+    var imageBounds: CGRect { CGRect(origin: .zero, size: size) }
+    /// The image plus any marks drawn past its edge: what copying or saving produces.
+    var canvas: CGRect { Annotation.canvas(image: imageBounds, annotations: annotations) }
     /// The tool whose style controls apply right now.
     var styleTool: Tool { selected?.tool ?? tool }
     var isEdited: Bool { canUndo }
@@ -100,7 +131,7 @@ final class EditorModel: ObservableObject {
     func beginGesture() {
         gesturePending = true
         gestureCheckpointed = false
-        styleCoalesceKey = nil
+        coalesceKey = nil
     }
 
     func update(_ body: (inout [Annotation]) -> Void) {
@@ -157,7 +188,7 @@ final class EditorModel: ObservableObject {
     }
 
     private func restore(_ snapshot: Snapshot) {
-        styleCoalesceKey = nil
+        coalesceKey = nil
         base = snapshot.base
         annotations = snapshot.annotations
         backdrop = snapshot.backdrop
@@ -168,10 +199,173 @@ final class EditorModel: ObservableObject {
         if crop != nil { crop?.rect = CGRect(origin: .zero, size: size) }
     }
 
+    /// Moves the selected marks by a few points. A run of nudges undoes as one step, so holding
+    /// an arrow key doesn't fill the undo history.
+    func nudgeSelection(by delta: CGPoint) {
+        let ids = selectedIDs
+        guard !ids.isEmpty else { return }
+        let key = "nudge-" + ids.map(\.uuidString).sorted().joined()
+        if coalesceKey != key { beginGesture() }
+        translate(ids, by: delta)
+        coalesceKey = key
+    }
+
+    /// Moves marks within the current gesture.
+    func translate(_ ids: Set<UUID>, by delta: CGPoint) {
+        guard delta != .zero else { return }
+        update { list in
+            for index in list.indices where ids.contains(list[index].id) { list[index] = list[index].translated(by: delta) }
+        }
+    }
+
+    /// Copies a mark into the current gesture and returns the copy's id. A step number takes the
+    /// next number rather than repeating its own.
+    func duplicate(_ id: UUID, offset: CGPoint) -> UUID? {
+        guard let original = annotations.first(where: { $0.id == id }) else { return nil }
+        let copy = fresh(original, offset: offset)
+        update { $0.append(copy) }
+        return copy.id
+    }
+
+    /// A copy of a mark with an id of its own, moved by `offset`.
+    private func fresh(_ original: Annotation, offset: CGPoint, counter: Int? = nil) -> Annotation {
+        var kind = original.kind
+        if case let .counter(center, _) = kind { kind = .counter(center: center, number: counter ?? nextCounter) }
+        var copy = Annotation(kind: kind, style: original.style, bend: original.bend, wrapWidth: original.wrapWidth)
+        copy.clippedToImage = original.clippedToImage
+        return copy.translated(by: offset)
+    }
+
+    /// ⌘D: copies of the selected marks, a little down and to the right, selected.
+    func duplicateSelected() {
+        let marks = selectedMarks
+        guard !marks.isEmpty else { return }
+        add(marks, offset: CGPoint(x: 12, y: 12))
+    }
+
+    /// Adds copies of marks, from ⌘D or the clipboard, as one undo step, and selects them.
+    func add(_ marks: [Annotation], offset: CGPoint) {
+        guard !marks.isEmpty else { return }
+        beginGesture()
+        var counter = nextCounter
+        let copies = marks.map { mark -> Annotation in
+            defer { if case .counter = mark.kind { counter += 1 } }
+            return fresh(mark, offset: offset, counter: counter)
+        }
+        update { $0.append(contentsOf: copies) }
+        select(copies.map(\.id))
+    }
+
+    /// Pastes marks copied from this editor or another. Pasting where the same marks already
+    /// sit steps each paste down and to the right, so the copy never hides under the original.
+    func paste(_ marks: [Annotation]) {
+        guard !marks.isEmpty else { return }
+        var offset = CGPoint.zero
+        func covered(_ offset: CGPoint) -> Bool {
+            marks.contains { mark in annotations.contains { $0.kind == mark.translated(by: offset).kind } }
+        }
+        while covered(offset), offset.x < 600 { offset = offset + CGPoint(x: 12, y: 12) }
+        add(marks, offset: offset)
+    }
+
+    // MARK: Selecting several
+
+    /// Selects these marks, the last as the main one.
+    func select(_ ids: [UUID]) {
+        keepsOtherSelection = true
+        selectedID = ids.last
+        otherSelection = Set(ids.dropLast())
+        keepsOtherSelection = false
+    }
+
+    /// Shift-click: adds a mark to the selection, or takes it out.
+    func toggleSelection(_ id: UUID) {
+        var ids = selectedMarks.map(\.id)
+        if let index = ids.firstIndex(of: id) { ids.remove(at: index) } else { ids.append(id) }
+        select(ids)
+    }
+
+    func selectAll() { select(annotations.map(\.id)) }
+
+    // MARK: Arranging
+
+    enum Arrangement { case forward, backward, front, back }
+
+    /// Moves the selected marks up or down the stack.
+    func arrange(_ arrangement: Arrangement) {
+        let ids = selectedIDs
+        guard !ids.isEmpty else { return }
+        var list = annotations
+        switch arrangement {
+        case .front:
+            list = list.filter { !ids.contains($0.id) } + list.filter { ids.contains($0.id) }
+        case .back:
+            list = list.filter { ids.contains($0.id) } + list.filter { !ids.contains($0.id) }
+        case .forward:
+            for index in stride(from: list.count - 2, through: 0, by: -1)
+                where ids.contains(list[index].id) && !ids.contains(list[index + 1].id) {
+                list.swapAt(index, index + 1)
+            }
+        case .backward:
+            for index in 1 ..< max(list.count, 1)
+                where ids.contains(list[index].id) && !ids.contains(list[index - 1].id) {
+                list.swapAt(index, index - 1)
+            }
+        }
+        guard list.map(\.id) != annotations.map(\.id) else { return }
+        perform { $0 = list }
+    }
+
+    enum Alignment { case left, centerX, right, top, centerY, bottom }
+
+    /// Lines the selected marks up with each other, or one mark with the image.
+    func align(_ alignment: Alignment) {
+        let marks = selectedMarks
+        guard let first = marks.first else { return }
+        let target = marks.count == 1 ? imageBounds : marks.dropFirst().reduce(first.frame) { $0.union($1.frame) }
+        beginGesture()
+        update { list in
+            for index in list.indices where marks.contains(where: { $0.id == list[index].id }) {
+                let frame = list[index].frame
+                let delta: CGPoint = switch alignment {
+                case .left: CGPoint(x: target.minX - frame.minX, y: 0)
+                case .centerX: CGPoint(x: target.midX - frame.midX, y: 0)
+                case .right: CGPoint(x: target.maxX - frame.maxX, y: 0)
+                case .top: CGPoint(x: 0, y: target.minY - frame.minY)
+                case .centerY: CGPoint(x: 0, y: target.midY - frame.midY)
+                case .bottom: CGPoint(x: 0, y: target.maxY - frame.maxY)
+                }
+                list[index] = list[index].translated(by: delta)
+            }
+        }
+    }
+
+    /// Spaces three or more selected marks evenly between the outermost two.
+    func distribute(horizontally: Bool) {
+        let marks = selectedMarks.sorted { horizontally ? $0.frame.midX < $1.frame.midX : $0.frame.midY < $1.frame.midY }
+        guard marks.count >= 3, let first = marks.first, let last = marks.last else { return }
+        func start(_ r: CGRect) -> CGFloat { horizontally ? r.minX : r.minY }
+        func length(_ r: CGRect) -> CGFloat { horizontally ? r.width : r.height }
+        let span = start(last.frame) + length(last.frame) - start(first.frame)
+        let gap = (span - marks.reduce(0) { $0 + length($1.frame) }) / CGFloat(marks.count - 1)
+        var position = start(first.frame)
+        var moves: [UUID: CGPoint] = [:]
+        for mark in marks {
+            let shift = position - start(mark.frame)
+            moves[mark.id] = horizontally ? CGPoint(x: shift, y: 0) : CGPoint(x: 0, y: shift)
+            position += length(mark.frame) + gap
+        }
+        beginGesture()
+        update { list in
+            for index in list.indices { if let move = moves[list[index].id] { list[index] = list[index].translated(by: move) } }
+        }
+    }
+
     func deleteSelected() {
-        guard let id = selectedID else { return }
+        let ids = selectedIDs
+        guard !ids.isEmpty else { return }
         selectedID = nil
-        perform { $0.removeAll { $0.id == id } }
+        perform { $0.removeAll { ids.contains($0.id) } }
     }
 
     // MARK: Image geometry
@@ -193,6 +387,12 @@ final class EditorModel: ObservableObject {
         ).integral
         guard let cropped = base.cropping(to: pixels) else { return }
         reshape(to: cropped, by: CGAffineTransform(translationX: -pixels.minX / scale, y: -pixels.minY / scale))
+        // A crop is the frame the person chose: marks it cut through stay cut, rather than
+        // growing the canvas straight back out.
+        let bounds = imageBounds
+        update { list in
+            for index in list.indices where list[index].reachesPast(bounds) { list[index].clippedToImage = true }
+        }
     }
 
     func rotate(clockwise: Bool) {
@@ -342,26 +542,31 @@ final class EditorModel: ObservableObject {
     func setStyle(coalesce: String? = nil, _ change: (inout MarkStyle) -> Void) {
         change(&style)
         let target = styleTool
-        var stored = style(for: target)
+        let before = style(for: target)
+        var stored = before
         change(&stored)
         styles[target] = stored
+        carrySharedSettings(from: target, before: before, after: stored)
         saveStyles()
 
-        guard let id = selectedID, let selected else { return }
-        if coalesce == nil || coalesce != styleCoalesceKey {
+        guard selectedID != nil, let selected else { return }
+        if coalesce == nil || coalesce != coalesceKey {
             beginGesture()
         }
-        let wasCurved = selected.style.curved
-        replace(id) { annotation in
-            var copy = annotation
-            change(&copy.style)
-            // The curved toggle reshapes the selected line or arrow, not only the next one.
-            if copy.style.curved != wasCurved, copy.endpoints != nil {
-                copy = copy.style.curved ? copy.withAutomaticBend() : { var c = copy; c.bend = nil; return c }()
+        let ids = selectedIDs
+        update { list in
+            for index in list.indices where ids.contains(list[index].id) {
+                var copy = list[index]
+                let wasCurved = copy.style.curved
+                change(&copy.style)
+                // The curved toggle reshapes the selected line or arrow, not only the next one.
+                if copy.style.curved != wasCurved, copy.endpoints != nil {
+                    copy = copy.style.curved ? copy.withAutomaticBend() : { var c = copy; c.bend = nil; return c }()
+                }
+                list[index] = copy
             }
-            return copy
         }
-        styleCoalesceKey = coalesce
+        coalesceKey = coalesce
         // A rectangle switched to a solid fill becomes a filled rectangle, so follow it.
         if let now = self.selected, now.tool != selected.tool {
             style = now.style
@@ -369,7 +574,86 @@ final class EditorModel: ObservableObject {
     }
 
     func setColor(_ ink: Ink, coalesce: String? = nil) {
+        rememberColor(ink, coalesce: coalesce)
         setStyle(coalesce: coalesce) { $0.color = ink }
+    }
+
+    /// Keeps a custom colour within reach. A drag through the colour picker counts once.
+    private func rememberColor(_ ink: Ink, coalesce: String?) {
+        defer { recentColorKey = coalesce }
+        guard !Ink.palette.contains(ink) else { return }
+        var colors = recentColors
+        if coalesce != nil, coalesce == recentColorKey, !colors.isEmpty { colors.removeFirst() }
+        colors.removeAll { $0 == ink }
+        colors.insert(ink, at: 0)
+        recentColors = Array(colors.prefix(5))
+        if let data = try? JSONEncoder().encode(recentColors) { defaults.set(data, forKey: "editor.recentColors") }
+    }
+
+    /// Steps the size to the next preset up or down, the way [ and ] do in most drawing apps.
+    func stepSize(up: Bool) {
+        let presets = styleTool.sizeKind.presets
+        let current = style.size
+        guard let next = up ? presets.first(where: { $0 > current + 0.01 }) : presets.last(where: { $0 < current - 0.01 })
+        else { return }
+        setStyle(coalesce: "size-step") { $0.size = next }
+        showToast(String(format: L("%d pt"), Int(next)))
+    }
+
+    // MARK: Shared settings
+
+    /// A setting that means the same thing across several tools, so changing it on one changes it
+    /// on all of them: pick yellow for an arrow and the next rectangle is yellow too.
+    private struct SharedSetting {
+        let tools: Set<Tool>
+        let differs: (MarkStyle, MarkStyle) -> Bool
+        let copy: (MarkStyle, inout MarkStyle) -> Void
+
+        init<Value: Equatable>(_ path: WritableKeyPath<MarkStyle, Value>, _ tools: Set<Tool>) {
+            self.tools = tools
+            differs = { $0[keyPath: path] != $1[keyPath: path] }
+            copy = { $1[keyPath: path] = $0[keyPath: path] }
+        }
+    }
+
+    /// Tools that draw in ink. The highlighter, redaction, and spotlight keep their own colour and
+    /// opacity: a red highlighter or a 50% redaction is never what the last arrow meant.
+    private static let inkTools: Set<Tool> = [.rectangle, .filledRectangle, .ellipse, .line, .arrow, .text, .counter, .pen]
+    /// Tools whose size is a line width. A font size or a step number's diameter is not.
+    private static let strokeTools: Set<Tool> = [.rectangle, .ellipse, .line, .arrow, .pen]
+
+    private static let sharedSettings: [SharedSetting] = [
+        SharedSetting(\.color, inkTools),
+        SharedSetting(\.shadow, inkTools),
+        SharedSetting(\.opacity, inkTools),
+        SharedSetting(\.size, strokeTools),
+        SharedSetting(\.dashed, strokeTools),
+        SharedSetting(\.curved, [.line, .arrow]),
+        SharedSetting(\.cornerRadius, [.rectangle, .filledRectangle]),
+    ]
+
+    private func carrySharedSettings(from tool: Tool, before: MarkStyle, after: MarkStyle) {
+        for setting in Self.sharedSettings where setting.tools.contains(tool) && setting.differs(before, after) {
+            for other in setting.tools where other != tool {
+                var style = style(for: other)
+                setting.copy(after, &style)
+                styles[other] = style
+            }
+        }
+    }
+
+    /// Styles saved before the tools shared their settings can disagree. Line them up with the
+    /// tool in hand, so the first switch of tools doesn't change colour behind the person's back.
+    private func harmonizeSharedSettings() {
+        for setting in Self.sharedSettings {
+            let source = setting.tools.contains(tool) ? tool : setting.tools.contains(.arrow) ? .arrow : .rectangle
+            let from = style(for: source)
+            for other in setting.tools where other != source {
+                var style = style(for: other)
+                setting.copy(from, &style)
+                styles[other] = style
+            }
+        }
     }
 
     private func saveStyles() {
@@ -378,7 +662,7 @@ final class EditorModel: ObservableObject {
     }
 
     private func adoptSelectionStyle() {
-        styleCoalesceKey = nil
+        coalesceKey = nil
         style = selected?.style ?? style(for: tool)
     }
 

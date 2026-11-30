@@ -16,6 +16,7 @@ final class Settings: ObservableObject {
         static let playsSound = "playsSound"
         static let allowsLinks = "allowsLinks"
         static let showsMagnifier = "showsMagnifier"
+        static let magnifierZoom = "magnifierZoom"
         static let snapsToEdges = "snapsToEdges"
         static let selectionHints = "selectionHints"
         static let showsPointer = "showsPointer"
@@ -119,6 +120,22 @@ final class Settings: ObservableObject {
         }
     }
 
+    /// How far the loupe beside the pointer magnifies the screen.
+    enum MagnifierZoom: String, CaseIterable, Identifiable {
+        case low, medium, high, highest
+        var id: String { rawValue }
+        /// Loupe points per screen point.
+        var factor: CGFloat {
+            switch self {
+            case .low: 3
+            case .medium: 6
+            case .high: 10
+            case .highest: 16
+            }
+        }
+        var title: String { String(format: L("%d×"), Int(factor)) }
+    }
+
     enum WindowBackground: String, CaseIterable, Identifiable {
         case transparent, wallpaper, solid
         var id: String { rawValue }
@@ -189,6 +206,7 @@ final class Settings: ObservableObject {
     @Published var allowsLinks: Bool { didSet { store(allowsLinks, Key.allowsLinks) } }
 
     @Published var showsMagnifier: Bool { didSet { store(showsMagnifier, Key.showsMagnifier) } }
+    @Published var magnifierZoom: MagnifierZoom { didSet { store(magnifierZoom.rawValue, Key.magnifierZoom) } }
     @Published var snapsToEdges: Bool { didSet { store(snapsToEdges, Key.snapsToEdges) } }
     @Published var selectionHints: Hints { didSet { store(selectionHints.rawValue, Key.selectionHints) } }
     @Published var showsPointer: Bool { didSet { store(showsPointer, Key.showsPointer) } }
@@ -277,6 +295,7 @@ final class Settings: ObservableObject {
         showsFlash = defaults.bool(forKey: Key.showsFlash)
         allowsLinks = defaults.bool(forKey: Key.allowsLinks)
         showsMagnifier = defaults.bool(forKey: Key.showsMagnifier)
+        magnifierZoom = MagnifierZoom(rawValue: defaults.string(forKey: Key.magnifierZoom) ?? "") ?? .medium
         snapsToEdges = defaults.bool(forKey: Key.snapsToEdges)
         selectionHints = Hints(rawValue: defaults.string(forKey: Key.selectionHints) ?? "") ?? .firstFew
         showsPointer = defaults.bool(forKey: Key.showsPointer)
@@ -336,6 +355,7 @@ final class Settings: ObservableObject {
         showsFlash = true
         allowsLinks = true
         showsMagnifier = true
+        magnifierZoom = .medium
         snapsToEdges = true
         selectionHints = .firstFew
         showsPointer = false

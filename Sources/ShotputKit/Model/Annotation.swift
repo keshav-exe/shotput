@@ -207,6 +207,35 @@ public enum TextStyle: String, Codable, CaseIterable {
     }
 }
 
+/// Where lines of wrapped or multi-line text sit against each other.
+public enum TextAlign: String, Codable, CaseIterable {
+    case left, center, right
+
+    var title: String {
+        switch self {
+        case .left: L("Align left")
+        case .center: L("Centre")
+        case .right: L("Align right")
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .left: "text.alignleft"
+        case .center: "text.aligncenter"
+        case .right: "text.alignright"
+        }
+    }
+
+    var ns: NSTextAlignment {
+        switch self {
+        case .left: .left
+        case .center: .center
+        case .right: .right
+        }
+    }
+}
+
 public enum TextFont: String, Codable, CaseIterable {
     case system, rounded, serif, mono, marker
 
@@ -265,6 +294,7 @@ public struct MarkStyle: Equatable, Codable {
     public var text: TextStyle = .pill
     public var font: TextFont = .system
     public var bold = true
+    public var alignment: TextAlign = .left
     public var counter: CounterStyle = .filled
     public var redaction: RedactMode = .pixelate
 
@@ -306,6 +336,7 @@ public struct MarkStyle: Equatable, Codable {
         text = value(.text, base.text)
         font = value(.font, base.font)
         bold = value(.bold, base.bold)
+        alignment = value(.alignment, base.alignment)
         counter = value(.counter, base.counter)
         redaction = value(.redaction, base.redaction)
     }
@@ -314,8 +345,8 @@ public struct MarkStyle: Equatable, Codable {
 // MARK: Annotation
 
 /// One mark on the screenshot. Coordinates are image points with a top-left origin.
-public struct Annotation: Identifiable, Equatable {
-    public enum Kind: Equatable {
+public struct Annotation: Identifiable, Equatable, Codable {
+    public enum Kind: Equatable, Codable {
         case arrow(from: CGPoint, to: CGPoint)
         case line(from: CGPoint, to: CGPoint)
         case rectangle(CGRect)
@@ -335,12 +366,19 @@ public struct Annotation: Identifiable, Equatable {
     public var style: MarkStyle
     /// Lines and arrows: the control point of a quadratic curve. Nil keeps them straight.
     public var bend: CGPoint?
+    /// Text: the widest a line may run before it wraps, in points, padding not included. Nil
+    /// keeps each line on one line however long it gets.
+    public var wrapWidth: CGFloat?
+    /// Cut at the image's edge instead of taking the canvas past it. Set by a crop, so what the
+    /// crop cut off stays cut off.
+    public var clippedToImage = false
 
-    public init(id: UUID = UUID(), kind: Kind, style: MarkStyle, bend: CGPoint? = nil) {
+    public init(id: UUID = UUID(), kind: Kind, style: MarkStyle, bend: CGPoint? = nil, wrapWidth: CGFloat? = nil) {
         self.id = id
         self.kind = kind
         self.style = style
         self.bend = bend
+        self.wrapWidth = wrapWidth
     }
 
     /// A mark in its tool's default style, at one of the four quick sizes.
@@ -400,19 +438,29 @@ enum TextMetrics {
         return CGSize(width: (size * 0.12).rounded() + 2, height: (size * 0.06).rounded() + 1)
     }
 
-    static func textSize(_ string: String, _ style: MarkStyle) -> CGSize {
+    /// The smallest width text can be wrapped to: about two characters.
+    static func minimumWrapWidth(_ style: MarkStyle) -> CGFloat { max(style.size * 1.6, 16) }
+
+    /// The attributes text is measured and drawn with.
+    static func attributes(_ style: MarkStyle) -> [NSAttributedString.Key: Any] {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = style.alignment.ns
+        return [.font: font(style), .paragraphStyle: paragraph]
+    }
+
+    static func textSize(_ string: String, _ style: MarkStyle, wrap: CGFloat? = nil) -> CGSize {
         let measured = (string.isEmpty ? " " : string) as NSString
         let rect = measured.boundingRect(
-            with: CGSize(width: 10_000, height: 10_000),
+            with: CGSize(width: wrap.map { max($0, minimumWrapWidth(style)) } ?? 10_000, height: 10_000),
             options: [.usesLineFragmentOrigin],
-            attributes: [.font: font(style)]
+            attributes: attributes(style)
         )
         return CGSize(width: ceil(rect.width), height: ceil(rect.height))
     }
 
     /// The label's outer frame, padding included.
-    static func frame(origin: CGPoint, string: String, style: MarkStyle) -> CGRect {
-        let text = textSize(string, style)
+    static func frame(origin: CGPoint, string: String, style: MarkStyle, wrap: CGFloat? = nil) -> CGRect {
+        let text = textSize(string, style, wrap: wrap)
         let pad = padding(style)
         return CGRect(x: origin.x, y: origin.y, width: text.width + pad.width * 2, height: text.height + pad.height * 2)
     }
@@ -479,7 +527,7 @@ extension Annotation {
         case let .rectangle(r), let .ellipse(r), let .redact(r), let .spotlight(r):
             return r
         case let .text(origin, string):
-            return TextMetrics.frame(origin: origin, string: string, style: style)
+            return TextMetrics.frame(origin: origin, string: string, style: style, wrap: wrapWidth)
         case let .counter(center, _):
             let r = style.size / 2
             return CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2)
@@ -545,6 +593,7 @@ extension Annotation {
         let factor = sqrt(abs(t.a * t.d - t.b * t.c))
         if abs(factor - 1) > 0.001, tool.sizeKind != .none {
             copy.style.size = style.size * factor
+            copy.wrapWidth = wrapWidth.map { $0 * factor }
         }
         switch kind {
         case let .arrow(a, b): copy.kind = .arrow(from: p(a), to: p(b))
@@ -562,12 +611,40 @@ extension Annotation {
             } else {
                 // Keep the label's centre where the transform puts it.
                 let centre = p(frame.center)
-                let size = TextMetrics.frame(origin: origin, string: string, style: copy.style).size
+                let size = TextMetrics.frame(origin: origin, string: string, style: copy.style, wrap: copy.wrapWidth).size
                 copy.kind = .text(origin: CGPoint(x: centre.x - size.width / 2, y: centre.y - size.height / 2), string: string)
             }
         }
         copy.bend = bend.map(p)
         return copy
+    }
+
+    /// Where the mark's ink can land: its frame plus the stroke, arrowhead, halo, and shadow.
+    var inkBounds: CGRect {
+        var reach = 2.5 + (style.shadow ? 6 : 0)
+        switch kind {
+        case .arrow: reach += lineWidth / 2 + lineWidth * style.head.factor * 1.5
+        case .line, .pen, .highlight: reach += lineWidth / 2
+        case .rectangle, .ellipse: reach += style.fill == .solid ? 0 : lineWidth / 2
+        default: break
+        }
+        return frame.insetBy(dx: -reach, dy: -reach)
+    }
+
+    /// Whether the mark takes the canvas past the image's edge. A mark that stays on the image is
+    /// cut at its edge, the way it always was, so a box hugging the border adds no transparent
+    /// sliver. Redactions and spotlights work on the image's pixels, so they never leave it.
+    func reachesPast(_ image: CGRect) -> Bool {
+        guard !clippedToImage else { return false }
+        switch kind {
+        case .redact, .spotlight: return false
+        default: return !image.insetBy(dx: -1, dy: -1).contains(frame)
+        }
+    }
+
+    /// The image, grown to take in every mark that reaches past it.
+    static func canvas(image: CGRect, annotations: [Annotation]) -> CGRect {
+        annotations.reduce(image) { $1.reachesPast(image) ? $0.union($1.inkBounds) : $0 }
     }
 
     /// Marks whose whole interior is solid: highlights, redactions, spotlights, and filled shapes.

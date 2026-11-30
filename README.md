@@ -74,7 +74,8 @@ covers every shortcut below.
 | Annotate clipboard image | none | Opens the image on the clipboard in the editor. |
 
 Change any of them in Settings. Pressing a capture shortcut again while selecting backs out, so
-one button both starts and cancels.
+one button both starts and cancels. A second copy of the same shortcut within 0.4 seconds is
+ignored, since some mouse utilities send a button's keystroke twice.
 
 Launchers and Smart Actions can also open links: `shotput://area`, `shotput://annotate`,
 `shotput://window`, `shotput://text`, `shotput://last`, `shotput://clipboard`,
@@ -201,12 +202,38 @@ Right-click the icon for captures, Settings, Check for Updates, and Quit.
 | Highlighter | H | A translucent marker that multiplies into the image, so text under it stays sharp. Drag across a line of text and it settles into a straight, level band; Shift draws it straight. |
 
 The tools sit in one row along the top, followed by the chosen tool's colour, size and options.
-Select a mark and they show, and change, that mark's style. Keys 1 to 8 pick a colour. Every mark
+Select a mark and they show, and change, that mark's style. Keys 1 to 8 pick a colour, and
+**[** and **]** step the size down and up. Tools share the settings that mean the same thing for
+them: pick yellow for an arrow and the next rectangle is yellow too, and the same goes for line
+width, shadow, opacity, dashes, curves and corners. The highlighter, redaction and spotlight keep
+their own. Every mark
 has a thin halo and soft shadow, so it stays readable on any background, including one of its own
 colour.
 
-Drag any mark to move it, drag its handles to reshape it, and use the arrow keys to nudge.
-Delete removes it.
+Text wraps at the screenshot's right edge as you type. Drag the handle on a selected label's right
+edge to set where it wraps, and double-click the handle to put it back on one line.
+
+Marks can go past the screenshot's edge, and you can draw in the space around it too. The canvas
+grows to take them in, and the extra space is transparent when you copy or save (a checkerboard in
+the editor shows where). A mark that stays on the screenshot is still cut at its edge, redaction
+and spotlight work on the screenshot alone, and a crop cuts off whatever reached past it.
+
+Shift-click marks, drag a box around them with the select tool, or press ⌘A to select several,
+then move, restyle, duplicate or delete them together. A moved mark snaps to the edges and centres
+of other marks and of the screenshot, with a guide line to show it (hold ⌘ to place it freely).
+The Arrange menu brings marks forward (⌘]) or sends them back (⌘[), all the way with ⌥, and lines
+them up or spaces them evenly; with one mark selected, Align lines it up with the screenshot.
+⌘C copies the image and the selected marks with it, so ⌘V pastes them as marks in this editor or
+another one; ⌘X cuts just the marks.
+
+While you draw a shape or a line, a label shows its size or length in pixels. Hold Space and drag
+to move around a zoomed-in screenshot. The colour popover keeps your last five custom colours and
+has an eyedropper for picking a colour off the screen, and text can be aligned left, centre or
+right.
+
+Drag any mark to move it, drag its handles to reshape it, and use the arrow keys to nudge (a run
+of nudges undoes in one step). ⌘D duplicates it, Option-drag drags off a copy, and Delete removes
+it.
 
 **C** crops. Pick freeform, the original ratio, square or a common ratio, rotate or flip, or type
 an exact size in pixels. The crop snaps to edges in the image (hold ⌘ to switch that for one
@@ -231,7 +258,7 @@ or pin it.
 | Tab | What you can change |
 |---|---|
 | General | Open at login, the menu bar icon, the capture sound, previews for macOS screenshots, links, and a reset. |
-| Capture | The magnifier, edge snapping, selection hints, what follows a capture, where the preview sits and how long it stays, window shadows, a wallpaper or colour behind window captures, the pointer in screen captures, and whether Shotput's own windows can be captured. |
+| Capture | The magnifier and its zoom (scroll while selecting to change it), edge snapping, selection hints, what follows a capture, where the preview sits and how long it stays, window shadows, a wallpaper or colour behind window captures, the pointer in screen captures, and whether Shotput's own windows can be captured. |
 | Editor | What Esc does, whether ⌘C also closes, turning sketches into shapes, and how text recognition joins lines. |
 | Output | Standard resolution, the save folder, saving every capture, PNG, JPEG or HEIC with a quality slider, and a file name template such as `%n %Y-%m-%d %H.%M.%S`. |
 | Pins | Where drags go (the notch or the menu bar icon), files from other apps, the pin shortcut, and ⌘X to cut in Finder. |

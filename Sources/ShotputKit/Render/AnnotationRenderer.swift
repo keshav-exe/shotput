@@ -33,16 +33,17 @@ public final class AnnotationRenderer {
 
     public func draw(_ annotations: [Annotation], base: CGImage, scale: CGFloat, zoom: CGFloat, in ctx: CGContext, pass: Pass = .all) {
         let strokes = annotations.filter { if case .highlight = $0.kind { true } else { false } }
+        let bounds = CGRect(x: 0, y: 0, width: CGFloat(base.width) / scale, height: CGFloat(base.height) / scale)
         switch pass {
         case .markers:
-            drawMarkers(strokes, ctx)
+            drawMarkers(strokes, bounds: bounds, ctx)
             return
         case .all where !strokes.isEmpty:
             // One group, multiplied in as a whole, matches how the layer composites on screen.
             ctx.saveGState()
             ctx.setBlendMode(.multiply)
             ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-            drawMarkers(strokes, ctx)
+            drawMarkers(strokes, bounds: bounds, ctx)
             ctx.endTransparencyLayer()
             ctx.restoreGState()
         default:
@@ -51,7 +52,6 @@ public final class AnnotationRenderer {
         let annotations = annotations.filter { if case .highlight = $0.kind { false } else { true } }
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
-        let bounds = CGRect(x: 0, y: 0, width: CGFloat(base.width) / scale, height: CGFloat(base.height) / scale)
         // Every spotlight shares one dimmed layer, drawn where the first one sits in the stack, so
         // two spotlights light two areas instead of dimming each other.
         let spotlights = annotations.filter { if case .spotlight = $0.kind { true } else { false } }
@@ -67,7 +67,9 @@ public final class AnnotationRenderer {
                 dimmed = true
                 continue
             }
-            draw(annotation, base: base, scale: scale, zoom: zoom, in: ctx)
+            clipped(to: annotation.reachesPast(bounds) ? nil : bounds, ctx) {
+                draw(annotation, base: base, scale: scale, zoom: zoom, in: ctx)
+            }
         }
         NSGraphicsContext.restoreGraphicsState()
     }
@@ -142,9 +144,21 @@ public final class AnnotationRenderer {
 
     /// Marker strokes: a broad, translucent band with rounded ends, like a felt-tip highlighter.
     /// Where two cross, the second darkens the first, as ink does.
-    private func drawMarkers(_ strokes: [Annotation], _ ctx: CGContext) {
+    /// Runs `body` clipped to `rect`, or unclipped when it's nil.
+    private func clipped(to rect: CGRect?, _ ctx: CGContext, _ body: () -> Void) {
+        guard let rect else { return body() }
+        ctx.saveGState()
+        ctx.clip(to: rect)
+        body()
+        ctx.restoreGState()
+    }
+
+    private func drawMarkers(_ strokes: [Annotation], bounds: CGRect, _ ctx: CGContext) {
         for a in strokes {
             guard case let .highlight(points) = a.kind, let first = points.first else { continue }
+            ctx.saveGState()
+            if !a.reachesPast(bounds) { ctx.clip(to: bounds) }
+            defer { ctx.restoreGState() }
             let path = points.count > 2 ? Self.smoothPath(through: points) : {
                 let line = CGMutablePath()
                 line.move(to: first)
@@ -490,10 +504,11 @@ public final class AnnotationRenderer {
     }
 
     private func drawText(origin: CGPoint, string: String, _ a: Annotation, _ zoom: CGFloat, _ ctx: CGContext) {
-        let frame = TextMetrics.frame(origin: origin, string: string, style: a.style)
+        let frame = TextMetrics.frame(origin: origin, string: string, style: a.style, wrap: a.wrapWidth)
         let pad = TextMetrics.padding(a.style)
         let textRect = frame.insetBy(dx: pad.width, dy: pad.height)
         let font = TextMetrics.font(a.style)
+        let paragraph = TextMetrics.attributes(a.style)[.paragraphStyle] as Any
         let options: NSString.DrawingOptions = [.usesLineFragmentOrigin]
         let size = max(a.style.size, 4)
 
@@ -511,24 +526,24 @@ public final class AnnotationRenderer {
                 ctx.setFillColor(a.color.cgColor)
                 ctx.fillPath()
                 (string as NSString).draw(with: textRect, options: options, attributes: [
-                    .font: font, .foregroundColor: a.color.onInk,
+                    .font: font, .paragraphStyle: paragraph, .foregroundColor: a.color.onInk,
                 ])
             case .outlined:
                 // Outline pass first, then the fill, so the halo sits behind the glyphs.
                 let outline = max(Self.haloWidth * 2 + 1, size * 0.14)
                 let halo = NSColor(cgColor: a.color.halo)?.withAlphaComponent(1) ?? .white
                 (string as NSString).draw(with: textRect, options: options, attributes: [
-                    .font: font,
+                    .font: font, .paragraphStyle: paragraph,
                     .foregroundColor: halo,
                     .strokeColor: halo,
                     .strokeWidth: -(outline / size * 100),
                 ])
                 (string as NSString).draw(with: textRect, options: options, attributes: [
-                    .font: font, .foregroundColor: a.color.nsColor,
+                    .font: font, .paragraphStyle: paragraph, .foregroundColor: a.color.nsColor,
                 ])
             case .plain:
                 (string as NSString).draw(with: textRect, options: options, attributes: [
-                    .font: font, .foregroundColor: a.color.nsColor,
+                    .font: font, .paragraphStyle: paragraph, .foregroundColor: a.color.nsColor,
                 ])
             }
         }
@@ -657,8 +672,17 @@ public final class AnnotationRenderer {
     /// - Parameter outputScale: Pixels per point in the result. Pass `scale` for full resolution.
     public func flatten(base: CGImage, scale: CGFloat, annotations: [Annotation], outputScale: CGFloat) -> CGImage? {
         if annotations.isEmpty, outputScale == scale { return base }
-        let width = Int((CGFloat(base.width) / scale * outputScale).rounded())
-        let height = Int((CGFloat(base.height) / scale * outputScale).rounded())
+        let bounds = CGRect(x: 0, y: 0, width: CGFloat(base.width) / scale, height: CGFloat(base.height) / scale)
+        // Marks drawn past the image's edge grow the result, transparent where there's no image.
+        let canvas = Annotation.canvas(image: bounds, annotations: annotations)
+        let pixels = canvas == bounds
+            ? CGRect(x: 0, y: 0, width: (bounds.width * outputScale).rounded(), height: (bounds.height * outputScale).rounded())
+            : CGRect(
+                x: canvas.minX * outputScale, y: canvas.minY * outputScale,
+                width: canvas.width * outputScale, height: canvas.height * outputScale
+            ).integral
+        let width = Int(pixels.width)
+        let height = Int(pixels.height)
         let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
         let space = base.colorSpace.flatMap { $0.model == .rgb && $0.supportsOutput ? $0 : nil } ?? sRGB
         guard width > 0, height > 0, let ctx = CGContext(
@@ -667,9 +691,8 @@ public final class AnnotationRenderer {
         ) else { return nil }
 
         ctx.interpolationQuality = .high
-        ctx.translateBy(x: 0, y: CGFloat(height))
+        ctx.translateBy(x: -pixels.minX, y: CGFloat(height) + pixels.minY)
         ctx.scaleBy(x: outputScale, y: -outputScale)
-        let bounds = CGRect(x: 0, y: 0, width: CGFloat(base.width) / scale, height: CGFloat(base.height) / scale)
         Self.drawImage(base, in: bounds, ctx)
         draw(annotations, base: base, scale: scale, zoom: outputScale, in: ctx)
         return ctx.makeImage()

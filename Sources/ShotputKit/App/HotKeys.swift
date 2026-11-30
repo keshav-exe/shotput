@@ -181,6 +181,10 @@ final class HotKeyCenter {
     private(set) var takenIndexes: Set<Int> = []
     private var references: [EventHotKeyRef] = []
     private var isInstalled = false
+    /// When each key last fired. Logi Options+ and similar utilities often send a button's
+    /// keystroke twice, and a held key repeats; the copy would close the selection the first opened.
+    private var lastFired: [UInt32: TimeInterval] = [:]
+    private static let repeatWindow: TimeInterval = 0.4
 
     func register(_ bindings: [(shortcut: Shortcut, action: () -> Void)]) {
         unregisterAll()
@@ -206,6 +210,7 @@ final class HotKeyCenter {
         references.forEach { UnregisterEventHotKey($0) }
         references.removeAll()
         handlers.removeAll()
+        lastFired.removeAll()
     }
 
     private func installHandlerIfNeeded() {
@@ -222,6 +227,9 @@ final class HotKeyCenter {
             guard status == noErr else { return status }
             let center = Unmanaged<HotKeyCenter>.fromOpaque(context).takeUnretainedValue()
             guard id.signature == center.signature, let handler = center.handlers[id.id] else { return OSStatus(eventNotHandledErr) }
+            let now = ProcessInfo.processInfo.systemUptime
+            if let last = center.lastFired[id.id], now - last < HotKeyCenter.repeatWindow { return noErr }
+            center.lastFired[id.id] = now
             handler()
             return noErr
         }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), nil)

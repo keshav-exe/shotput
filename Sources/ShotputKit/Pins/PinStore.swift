@@ -121,14 +121,15 @@ final class PinStore {
     /// copy is a clone, so even a large file pins at once and takes no extra space; anything
     /// slower happens off the main thread. A file pinned before moves to the front.
     /// - Returns: How many were pinned.
-    func pin(files: [URL]) async -> Int {
+    func pin(files: [URL], sources: [String?]? = nil) async -> Int {
         let files = Array(files.prefix(Self.limit))
+        let origins = files.indices.map { sources?.indices.contains($0) == true ? sources?[$0] ?? files[$0].path : files[$0].path }
         let directory = directory
         let copied = await Task.detached(priority: .userInitiated) { () -> [Pin] in
-            files.compactMap { source in
+            zip(files, origins).compactMap { source, origin in
                 let pin = Pin(
                     id: UUID(), date: Date(), appName: nil, scale: PinStore.scale(of: source),
-                    name: source.lastPathComponent, source: source.path
+                    name: source.lastPathComponent, source: origin
                 )
                 let folder = directory.appendingPathComponent(pin.id.uuidString, isDirectory: true)
                 do {
@@ -162,6 +163,35 @@ final class PinStore {
         pins.insert(contentsOf: new, at: 0)
         while pins.count > Self.limit { remove(pins[pins.count - 1], notify: false) }
         save()
+        if let newest = new.first { CloveHost.pinned(newest) }
+    }
+
+    // MARK: Pinning from Clove
+
+    /// Where Clove leaves files dropped on Shotput's tab in its island: one folder each, named so
+    /// they sort in the order they were dragged, holding the file and, in `.source`, where it came
+    /// from. Clove can't hand the sandbox a path to read, so it copies the file here instead.
+    private var inboxURL: URL { directory.appendingPathComponent("Inbox", isDirectory: true) }
+
+    /// Pins everything in the inbox, then empties it.
+    @discardableResult
+    func importInbox() async -> Int {
+        let fileManager = FileManager.default
+        let folders = ((try? fileManager.contentsOfDirectory(at: inboxURL, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? [])
+            .filter(\.hasDirectoryPath)
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        var files: [URL] = []
+        var sources: [String?] = []
+        for folder in folders {
+            guard let file = (try? fileManager.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil, options: .skipsHiddenFiles))?.first else { continue }
+            files.append(file)
+            sources.append(try? String(contentsOf: folder.appendingPathComponent(".source"), encoding: .utf8))
+        }
+        // Newest first, the same as a drop: the first dragged ends up in front.
+        let count = files.isEmpty ? 0 : await pin(files: files.reversed(), sources: sources.reversed())
+        folders.forEach { try? fileManager.removeItem(at: $0) }
+        if count > 0 { NotificationCenter.default.post(name: .shotputDidPin, object: nil) }
+        return count
     }
 
     // MARK: Removing

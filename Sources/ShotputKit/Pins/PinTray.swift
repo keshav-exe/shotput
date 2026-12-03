@@ -159,6 +159,10 @@ final class PinTray: NSObject, NSPopoverDelegate {
         for (index, pin) in shown.enumerated() {
             let cell = PinCell(pin: pin, frame: CGRect(origin: .zero, size: Self.cell))
             cell.onClick = { [weak self] flags in self?.clicked(index, flags: flags) }
+            cell.onEdit = { [weak self, pin] in
+                self?.close()
+                PinStore.shared.open(pin)
+            }
             cell.dragPins = { [weak self, pin] in self?.dragged(from: pin) ?? [pin] }
             cell.onDragEnded = { [weak self] reordered in if !reordered { self?.close() } }
             cell.onNudge = { [weak self, pin] step in self?.nudge(pin, by: step) }
@@ -278,7 +282,6 @@ final class PinTray: NSObject, NSPopoverDelegate {
 
         if !isPicking {
             let count = label("\(pins.count) of \(PinStore.limit)", size: 12, weight: .regular, color: .secondaryLabelColor)
-            count.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
             count.sizeToFit()
             count.frame.origin = CGPoint(x: title.frame.maxX + 6, y: 3)
             bar.addSubview(count)

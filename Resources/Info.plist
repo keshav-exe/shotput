@@ -31,6 +31,8 @@
 	<string>Shotput</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
+	<key>CFBundleIconName</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>app.shotput.Shotput</string>
 	<key>CFBundleInfoDictionaryVersion</key>

@@ -68,8 +68,13 @@ struct NotchDropView: View {
     private var island: some View {
         ZStack(alignment: .top) {
             background
-            content
-                .padding(.horizontal, model.shoulderRadius)
+            // The content may be bigger than the island mid-spring: it hangs over a clear layer,
+            // so only the island's own size is laid out, and the shape trims what hasn't been
+            // uncovered yet.
+            Color.clear
+                .overlay(alignment: .top) {
+                    content.padding(.horizontal, model.shoulderRadius)
+                }
                 .clipShape(shape)
         }
         // On a notch the closed island is the notch. Elsewhere it waits out of sight.
@@ -99,6 +104,12 @@ struct NotchDropView: View {
                     startPoint: .top,
                     endPoint: .bottom
                 ))
+                // Glass reshaped every frame smears into a grey slab, so the island grows as
+                // crisp black and the glass shows through once it has nearly opened.
+                shape
+                    .fill(.black)
+                    .transition(.identity)
+                    .modifier(GlassArrival(reduceMotion: reduceMotion))
             }
             .shadow(color: .black.opacity(0.32), radius: 22, y: 10)
         } else if model.isHardware || model.isFloating {
@@ -111,8 +122,17 @@ struct NotchDropView: View {
         }
     }
 
-    @ViewBuilder
+    /// Each state lays out at its final size the moment it arrives, pinned to the top centre, so
+    /// the island grows around it like a curtain drawing back. Sized by the animating island, it
+    /// would reflow every frame and slide in from the sides.
     private var content: some View {
+        let target = model.size
+        return phaseContent
+            .frame(width: target.width - model.shoulderRadius * 2, height: target.height, alignment: .top)
+    }
+
+    @ViewBuilder
+    private var phaseContent: some View {
         let rest = model.notchSize.height
         let band = model.band
         switch model.phase {
@@ -135,6 +155,9 @@ struct NotchDropView: View {
                 Color.clear.frame(height: band)
                 TrayHost(view: model.trayView)
                     .frame(width: PinTray.contentSize.width, height: PinTray.contentSize.height)
+                    // SwiftUI animates an AppKit view in from the top-left corner of the canvas, so
+                    // it'd slide in from the side. It's placed at once and fades in by itself.
+                    .transaction { $0.animation = nil }
                     .frame(maxWidth: .infinity)
                     .padding(.top, 2)
             }
@@ -168,6 +191,33 @@ private struct DarkOnNotch: ViewModifier {
     let isOn: Bool
     func body(content: Content) -> some View {
         if isOn { content.environment(\.colorScheme, .dark) } else { content }
+    }
+}
+
+/// How far content is from arriving: 1 is blurred, faint and a little small.
+private struct Reveal: ViewModifier {
+    let amount: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(1 - 0.04 * amount, anchor: .top)
+            .blur(radius: 8 * amount)
+            .opacity(1 - amount)
+    }
+}
+
+/// The black over the glass: there as the panel appears, gone once it has nearly opened.
+private struct GlassArrival: ViewModifier {
+    let reduceMotion: Bool
+    @State private var isOpen = false
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(isOpen ? 0 : 1)
+            .allowsHitTesting(false)
+            .onAppear {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18).delay(0.2)) { isOpen = true }
+            }
     }
 }
 
@@ -218,11 +268,13 @@ private extension AnyTransition {
         )
     }
 
-    /// Content waits for the island to start growing, then fades in; it leaves at once, so
-    /// it's never squeezed by a shrinking shape.
+    /// Content comes up out of a soft blur as the island opens over it, a touch small and
+    /// growing into place from the top; it leaves at once, so it's never squeezed by a shrinking
+    /// shape.
     static var contentReveal: AnyTransition {
         .asymmetric(
-            insertion: .opacity.combined(with: .scale(scale: 0.97, anchor: .top)).animation(.easeOut(duration: 0.2).delay(0.06)),
+            insertion: .modifier(active: Reveal(amount: 1), identity: Reveal(amount: 0))
+                .animation(.easeOut(duration: 0.26).delay(0.05)),
             removal: .opacity.animation(.easeIn(duration: 0.08))
         )
     }
@@ -325,7 +377,7 @@ struct AppMark: View {
     @MainActor static var image: NSImage?
 
     var body: some View {
-        Image(nsImage: Self.image ?? NSImage(named: "AppIcon") ?? NSApp.applicationIconImage)
+        Image(nsImage: Self.image ?? AppIcon.shared.flatImage(for: AppIcon.shared.style) ?? NSImage(named: "AppIcon") ?? NSApp.applicationIconImage)
             .resizable()
             .interpolation(.high)
             .aspectRatio(contentMode: .fit)
@@ -406,10 +458,22 @@ private struct TrayHost: NSViewRepresentable {
     }
 
     private func place(_ view: NSView?, in container: NSView) {
+        // A tray redrawn after its pins changed swaps in place; only a tray that's opening fades.
+        let isOpening = container.subviews.isEmpty
         container.subviews.forEach { $0.removeFromSuperview() }
         guard let view else { return }
         view.frame = CGRect(origin: .zero, size: PinTray.contentSize)
         container.addSubview(view)
+        guard isOpening, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        // Waits for the island to have mostly opened around it, then comes up.
+        view.alphaValue = 0
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.22
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                view.animator().alphaValue = 1
+            }
+        }
     }
 }
 
@@ -445,7 +509,7 @@ private struct DropWell: View {
                 Image(systemName: "pin")
                     .font(.system(size: 9.5, weight: .semibold))
                 Text("\(model.total)/\(PinStore.limit)")
-                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .font(.system(size: 11, weight: .semibold))
             }
             .foregroundStyle(.tertiary)
             .padding(.horizontal, 7)
@@ -536,7 +600,6 @@ private struct Moment: View {
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                    .monospacedDigit()
             }
             Spacer(minLength: 0)
         }

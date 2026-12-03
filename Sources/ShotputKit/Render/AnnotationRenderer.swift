@@ -478,7 +478,7 @@ public final class AnnotationRenderer {
         // A ring is white inside with the ink as its border and number.
         let glyph: NSColor = style == .ring ? a.color.nsColor : a.color.onInk
         let label = NSAttributedString(string: "\(number)", attributes: [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: radius * (number > 9 ? 0.95 : 1.15), weight: .bold),
+            .font: NSFont.systemFont(ofSize: radius * (number > 9 ? 0.95 : 1.15), weight: .bold),
             .foregroundColor: glyph,
         ])
         let size = label.size()

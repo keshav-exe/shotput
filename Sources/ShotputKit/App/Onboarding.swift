@@ -774,7 +774,7 @@ private struct NumberedRow: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             Text("\(number)")
-                .font(.callout.weight(.semibold).monospacedDigit())
+                .font(.callout.weight(.semibold))
                 .foregroundStyle(Palette.accent.color)
                 .frame(width: 22, height: 22)
                 .background(Palette.accent.color.opacity(0.12), in: Circle())

@@ -1,17 +1,13 @@
 #!/bin/bash
-# Regenerates Resources/AppIcon.icns from the renderer, so the icon's arrow is the product's arrow.
+# Regenerates Resources/AppIcon.icns from Resources/AppIcon.icon, the Icon Composer document
+# the app is built with. The .icns is only a fallback for builds without Xcode's actool.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-swift run shotput-dev icon "$WORK/icon.png"
-
-SET="$WORK/AppIcon.iconset"
-mkdir "$SET"
-for size in 16 32 128 256 512; do
-    sips -z "$size" "$size" "$WORK/icon.png" --out "$SET/icon_${size}x${size}.png" >/dev/null
-    sips -z "$((size * 2))" "$((size * 2))" "$WORK/icon.png" --out "$SET/icon_${size}x${size}@2x.png" >/dev/null
-done
-iconutil -c icns "$SET" -o Resources/AppIcon.icns
+xcrun actool Resources/AppIcon.icon --compile "$WORK" --platform macosx \
+    --minimum-deployment-target 26.0 --app-icon AppIcon \
+    --output-partial-info-plist "$WORK/icon.plist" >/dev/null
+cp "$WORK/AppIcon.icns" Resources/AppIcon.icns
 echo "Wrote Resources/AppIcon.icns"

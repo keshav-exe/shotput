@@ -32,7 +32,32 @@ strip -x "$APP/Contents/MacOS/Shotput"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$APP/Contents/Info.plist"
-cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+# The icon is an Icon Composer document, so macOS 26 can draw its Default, Dark, Clear and
+# Tinted looks. actool (it comes with Xcode) turns it into Assets.car plus an AppIcon.icns for
+# older readers. Without Xcode, the checked-in .icns stands in.
+if ! xcrun actool Resources/AppIcon.icon --compile "$APP/Contents/Resources" --platform macosx \
+    --minimum-deployment-target 26.0 --app-icon AppIcon \
+    --output-partial-info-plist "$(mktemp -d)/icon.plist" >/dev/null; then
+    echo "actool failed, so the app gets the flat AppIcon.icns" >&2
+    cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+fi
+# The Flat icon, picked in Settings → General. macOS has no alternate icons for Mac apps, so
+# Shotput sets it on the Dock itself, from these two renders (Light and Dark). They are drawn at
+# 824 points on a 1024 canvas, the margin every macOS icon keeps. Clove reads them too, to show
+# Shotput with the icon you chose. Without Icon Composer, the picker stays hidden.
+ICTOOL="$(xcode-select -p)/../Applications/Icon Composer.app/Contents/Executables/ictool"
+render_flat() {
+    local out="$APP/Contents/Resources/$2.png"
+    "$ICTOOL" Resources/AppIcon-Flat.icon --export-image --output-file "$out" --platform macOS \
+        --rendition "$1" --width 824 --height 824 --scale 1 >/dev/null &&
+        sips -p 1024 1024 "$out" --out "$out" >/dev/null
+}
+if [ -x "$ICTOOL" ]; then
+    render_flat Default AppIcon-Flat && render_flat Dark AppIcon-Flat-Dark ||
+        echo "ictool failed, so the Flat icon is left out" >&2
+else
+    echo "Icon Composer not found, so the Flat icon is left out" >&2
+fi
 # Translations. Every Resources/<language>.lproj goes into the bundle untouched, so adding a
 # language is adding a folder and nothing else.
 for lproj in Resources/*.lproj; do

@@ -11,6 +11,8 @@ final class PinCell: NSView, NSDraggingSource {
     var dragPins: (() -> [PinStore.Pin])?
     /// The drag finished; `reordered` when it was dropped back in the tray to move pins.
     var onDragEnded: ((_ reordered: Bool) -> Void)?
+    /// The edit button: opens a picture in the editor.
+    var onEdit: (() -> Void)?
     /// Moves this pin one place left or right, for VoiceOver.
     var onNudge: ((_ step: Int) -> Void)?
 
@@ -20,6 +22,8 @@ final class PinCell: NSView, NSDraggingSource {
 
     private let ring = CALayer()
     private let remove: NSButton
+    /// Pictures only: the editor, in plain sight instead of behind ⌥-click.
+    private let edit: NSButton?
     private let tick = NSImageView()
     private var downAt: CGPoint?
     private var dragged = false
@@ -29,6 +33,8 @@ final class PinCell: NSView, NSDraggingSource {
         self.pin = pin
         remove = NSButton.glassCircle(.close, label: L("Unpin"), target: nil, action: #selector(unpin))
         remove.controlSize = .small
+        edit = pin.isImage ? NSButton.glassCircle(.annotate, label: L("Edit"), target: nil, action: #selector(editPin)) : nil
+        edit?.controlSize = .small
         super.init(frame: frame)
         wantsLayer = true
         guard let layer else { return }
@@ -49,6 +55,14 @@ final class PinCell: NSView, NSDraggingSource {
 
         remove.target = self
         addSubview(remove)
+        if let edit {
+            edit.target = self
+            addSubview(edit)
+            NSLayoutConstraint.activate([
+                edit.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+                edit.trailingAnchor.constraint(equalTo: remove.leadingAnchor, constant: -3),
+            ])
+        }
 
         // A filled tick in the corner marks a picked pin, as Photos and Finder do.
         tick.image = Icon.checkmark.image(size: 10, weight: .bold, label: L("Selected"))
@@ -125,6 +139,7 @@ final class PinCell: NSView, NSDraggingSource {
 
     private func updateChrome() {
         remove.isHidden = !isHovered || isSelected
+        edit?.isHidden = !isHovered || isSelected
         tick.isHidden = !isSelected
         setAccessibilitySelected(isSelected)
         CATransaction.begin()
@@ -165,6 +180,10 @@ final class PinCell: NSView, NSDraggingSource {
         defer { downAt = nil }
         guard !dragged, downAt != nil, bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
         onClick?(event.modifierFlags)
+    }
+
+    @objc private func editPin() {
+        onEdit?()
     }
 
     @objc private func unpin() {

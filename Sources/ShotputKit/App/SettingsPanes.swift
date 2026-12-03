@@ -82,6 +82,7 @@ final class SettingsWindowController: NSWindowController {
 
 struct GeneralPane: View {
     @ObservedObject private var settings = Settings.shared
+    @ObservedObject private var appIcon = AppIcon.shared
     @State private var opensAtLogin = SMAppService.mainApp.status == .enabled
     @State private var canRecordScreen = CGPreflightScreenCaptureAccess()
     @State private var confirmsReset = false
@@ -101,7 +102,7 @@ struct GeneralPane: View {
         SettingsPage {
             Section {
                 HStack(spacing: 14) {
-                    Image(nsImage: NSApp.applicationIconImage)
+                    Image(nsImage: appIcon.image)
                         .resizable()
                         .frame(width: 52, height: 52)
                     VStack(alignment: .leading, spacing: 3) {
@@ -143,6 +144,12 @@ struct GeneralPane: View {
                     .disabled(settings.pinTarget == .menuBar || (!NotchGeometry.hasHardwareNotch && settings.showsMenuBarIcon))
             }
 
+            if appIcon.offersStyles {
+                Section(L("App Icon")) {
+                    AppIconPicker(appIcon: appIcon)
+                }
+            }
+
             Section(L("Feedback")) {
                 SettingsToggle(title: L("Play a sound on capture"), symbol: "speaker.wave.2.fill", tint: Palette.Vivid.pink, isOn: $settings.playsSound)
                 SettingsToggle(title: L("Flash what was captured"), subtitle: L("A brief shutter over the area, so you see it land"), symbol: "camera.aperture", tint: Palette.Vivid.yellow, isOn: $settings.showsFlash)
@@ -175,7 +182,10 @@ struct GeneralPane: View {
             canRecordScreen = CGPreflightScreenCaptureAccess()
         }
         .confirmationDialog(L("Reset every setting?"), isPresented: $confirmsReset) {
-            Button(L("Reset"), role: .destructive) { settings.resetToDefaults() }
+            Button(L("Reset"), role: .destructive) {
+                settings.resetToDefaults()
+                appIcon.style = .gradient
+            }
         } message: {
             Text(L("Shortcuts and preferences go back to how Shotput ships. Your save folder stays."))
         }
@@ -192,6 +202,44 @@ struct GeneralPane: View {
         return String(format: MacScreenshotWatcher.shared.holdsThumbnailOff
             ? L("Watching %@. macOS’s thumbnail is off so ⇧⌘3 and ⇧⌘4 land at once.")
             : L("Watching %@. macOS keeps its thumbnail while ⇧⌘5 is its own, so recordings are untouched."), folder)
+    }
+}
+
+/// Gradient or Flat, each shown as it would sit in the Dock.
+private struct AppIconPicker: View {
+    @ObservedObject var appIcon: AppIcon
+
+    var body: some View {
+        HStack(spacing: 20) {
+            ForEach(AppIcon.Style.allCases) { style in
+                let selected = appIcon.style == style
+                Button {
+                    appIcon.style = style
+                } label: {
+                    VStack(spacing: 6) {
+                        Image(nsImage: appIcon.preview(of: style))
+                            .resizable()
+                            .interpolation(.high)
+                            .frame(width: 64, height: 64)
+                            // The art keeps macOS's margin, so the ring hugs the tile inside it.
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                    .strokeBorder(selected ? Color.accentColor : .clear, lineWidth: 2.5)
+                                    .padding(2)
+                            }
+                        Text(style.title)
+                            .font(.callout)
+                            .foregroundStyle(selected ? .primary : .secondary)
+                    }
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(style.title)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+            Spacer()
+        }
+        .padding(.vertical, 4)
     }
 }
 
@@ -600,6 +648,7 @@ enum SystemSettings {
 
 struct AboutPane: View {
     @ObservedObject private var updates = Updates.shared
+    @ObservedObject private var appIcon = AppIcon.shared
     private static let repository = URL(string: "https://github.com/keshav-exe/shotput")!
 
     private var version: String {
@@ -613,7 +662,7 @@ struct AboutPane: View {
         SettingsPage {
             Section {
                 HStack(spacing: 14) {
-                    Image(nsImage: NSApp.applicationIconImage)
+                    Image(nsImage: appIcon.image)
                         .resizable()
                         .frame(width: 64, height: 64)
                     VStack(alignment: .leading, spacing: 3) {
@@ -633,13 +682,22 @@ struct AboutPane: View {
                 .padding(.vertical, 6)
             }
 
-            Section(L("Updates")) {
+            Section {
                 SettingsToggle(
                     title: L("Install updates automatically"),
                     subtitle: L("Only signed releases, fetched by a separate helper. Shotput itself has no network access."),
                     symbol: "arrow.down.circle.fill", tint: Palette.Vivid.blue,
                     isOn: Binding(get: { updates.isAutomatic }, set: { updates.isAutomatic = $0 })
                 )
+            } header: {
+                // The banner rides in this header, not a row of its own, so it
+                // brings its own surface with no grouped box around it.
+                VStack(alignment: .leading, spacing: 22) {
+                    SiblingBanner.clove
+                        .textCase(nil)
+                        .padding(.horizontal, -10)
+                    Text(L("Updates"))
+                }
             }
 
             Section(L("Open Source")) {

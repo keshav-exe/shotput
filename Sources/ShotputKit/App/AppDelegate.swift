@@ -33,6 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     func applicationDidFinishLaunching(_ notification: Notification) {
         Output.purgeTemporaryFiles()
         NSApp.mainMenu = MainMenu.build()
+        AppIcon.shared.start()
 
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.button?.image = Icon.capture.plain(label: "Shotput")

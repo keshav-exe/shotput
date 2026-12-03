@@ -434,7 +434,7 @@ private struct ReadyScene: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Text(L("Pinned")).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
-                    Text(L("3 of 15")).font(.system(size: 12).monospacedDigit()).foregroundStyle(.white.opacity(0.45))
+                    Text(L("3 of 15")).font(.system(size: 12)).foregroundStyle(.white.opacity(0.45))
                     Spacer()
                 }
                 HStack(spacing: 8) {

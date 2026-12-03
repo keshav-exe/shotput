@@ -214,6 +214,7 @@ final class NotchDrop {
     func start() {
         guard monitors.isEmpty else { return }
         NotchApps.listen()
+        CloveHost.start()
         // Mouse-downs only: a drag is spotted by looking at the drag pasteboard a few times while
         // the button stays down, never by hearing every one of a drag's 120 events a second.
         if let monitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown, handler: { [weak self] _ in
@@ -226,6 +227,15 @@ final class NotchDrop {
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: PinStore.didChange, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.pinsChanged() }
+        })
+        // Clove took Shotput in as a tab, or let it go: the island steps away, or comes back.
+        observers.append(center.addObserver(forName: CloveHost.didChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if CloveHost.isHosted { self.closeTray() }
+                self.refreshRest()
+                self.followActiveDisplay()
+            }
         })
         for name in [NotchApps.companionDidChange, NSApplication.didChangeScreenParametersNotification] {
             observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -320,7 +330,8 @@ final class NotchDrop {
     func refreshRest() {
         model.total = PinStore.shared.pins.count
         guard !isBusy else { return }
-        guard Settings.shared.pinTarget == .notch, let geometry = NotchGeometry.resting() else {
+        // Inside Clove, Clove's island shows the pins: Shotput draws nothing over the notch.
+        guard Settings.shared.pinTarget == .notch, !CloveHost.isHosted, let geometry = NotchGeometry.resting() else {
             model.showsSideBubble = false
             model.phase = .hidden
             window.orderOut(nil)
@@ -357,7 +368,8 @@ final class NotchDrop {
         activeObservers = []
         activeTimer?.invalidate()
         activeTimer = nil
-        guard Settings.shared.islandPlacement == .active, NSScreen.screens.count > 1 else { return }
+        // Hosted, Clove's island is the one on show and follows the display itself.
+        guard Settings.shared.islandPlacement == .active, NSScreen.screens.count > 1, !CloveHost.isHosted else { return }
         activeObservers = [
             NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.moveToActiveDisplay() }
@@ -384,10 +396,12 @@ final class NotchDrop {
 
     /// The menu bar icon's left click, with pins at the notch.
     func toggleTray() {
+        if CloveHost.showPins() { return }
         if model.phase == .tray { closeTray() } else { openTray(focused: true) }
     }
 
     func openTray(focused: Bool) {
+        if CloveHost.showPins() { return }
         guard Settings.shared.pinTarget == .notch, poll == nil, !isDropping else { return }
         hoverTask?.cancel()
         leaveTask?.cancel()
@@ -591,7 +605,8 @@ final class NotchDrop {
     private func mouseWentDown() {
         dragCheck?.invalidate()
         dragCheck = nil
-        guard Settings.shared.pinsDraggedFiles, poll == nil else { return }
+        // Inside Clove, Clove watches for drags and takes the drop.
+        guard Settings.shared.pinsDraggedFiles, poll == nil, !CloveHost.isHosted else { return }
         let baseline = NSPasteboard(name: .drag).changeCount
         let started = Date()
         let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] timer in
@@ -619,6 +634,7 @@ final class NotchDrop {
 
     /// A preview being dragged. Its drag never reaches the global monitor, so it says so itself.
     func beginDragging(_ capture: Capture) {
+        if CloveHost.beginDragging(capture) { return }
         var payload = DragPayload(count: 1, capture: capture)
         payload.icons = [NSImage(cgImage: capture.image, size: capture.pointSize)]
         arm(payload)
@@ -626,6 +642,8 @@ final class NotchDrop {
 
     /// Files pinned without a drag, by the pin shortcut: the island opens straight onto saying so.
     func announcePinned(_ count: Int, icons: [NSImage]) {
+        // Clove heard about the pin from the store, and says so in its own island.
+        guard !CloveHost.isHosted else { return }
         arm(DragPayload(count: count, icons: icons), polling: false)
         DispatchQueue.main.async { [weak self] in self?.finish(pinned: count) }
     }

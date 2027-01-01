@@ -286,6 +286,17 @@ final class PinStore {
         NSPasteboard.general.writeObjects(items)
     }
 
+    /// A pinned picture as a capture, read off the main thread.
+    func loadCapture(_ pin: Pin, completion: @escaping @MainActor (Capture?) -> Void) {
+        let url = url(for: pin)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let image = ImageCoding.load(url)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { completion(image.map { Capture(image: $0, scale: pin.scale) }) }
+            }
+        }
+    }
+
     /// Pictures open in the editor; every other file in the app macOS picks for it.
     func open(_ pin: Pin) {
         if pin.isImage, let image = ImageCoding.load(url(for: pin)) {

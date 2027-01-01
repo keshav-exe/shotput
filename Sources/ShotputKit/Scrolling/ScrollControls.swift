@@ -153,7 +153,7 @@ final class ScrollControls {
             }
             .padding(.horizontal, 10)
             .frame(width: 276, height: 64)
-            .glassEffect(.regular, in: .rect(cornerRadius: 20))
+            .liquidGlass(radius: 20)
         }
 
         private var thumbnail: some View {

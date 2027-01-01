@@ -7,7 +7,6 @@
 "%d%% opacity" = "Непрозрачность %d%%";
 "\nClick to copy, ⌥-click to annotate, ⌘-click to pick several, or drag" = "\nЩелчок копирует, ⌥+щелчок размечает, ⌘+щелчок выбирает несколько, перетаскивание переносит";
 "%@ is open" = "Открыто: %@";
-"1 picked" = "Выбрано: 1";
 "3 of 15" = "3 из 15";
 "A pen stroke that looks like a line, arrow, rectangle, or circle becomes one. ⌘Z keeps the sketch." = "Штрих, похожий на линию, стрелку, прямоугольник или круг, становится фигурой. ⌘Z оставит набросок.";
 "A short animation: press the shortcut, drag over part of the screen, and paste the screenshot into a chat." = "Короткая анимация: нажмите сочетание, выделите часть экрана и вставьте снимок в чат.";
@@ -46,7 +45,6 @@
 "by %@" = "автор: %@";
 "Cancel" = "Отменить";
 "Capture" = "Съёмка";
-"Capture Area" = "Снять область";
 "Capture area" = "Снять область";
 "Capture area and annotate" = "Снять область и разметить";
 "Capture from a mouse button" = "Съёмка с кнопки мыши";
@@ -154,7 +152,6 @@
 "Insert…" = "Вставить…";
 "Install updates automatically" = "Ставить обновления автоматически";
 "It may hold the same keys. Quit it, or clear them in its settings." = "Возможно, у него те же клавиши. Завершите его или освободите их в его настройках.";
-"It’s in the menu bar" = "Уже в меню-баре";
 "It’s on the clipboard already" = "Снимок уже в буфере обмена";
 "Keep" = "Хранить";
 "Keep line breaks" = "Сохранять переносы строк";
@@ -224,7 +221,6 @@
 "Pin to the menu bar" = "Закрепить в меню-баре";
 "Pink" = "Розовый";
 "Pinned" = "Закреплено";
-"Pinned, 3 of 15" = "Закреплено, 3 из 15";
 "Pixelate" = "Пикселизация";
 "Plain" = "Простой";
 "Play a sound on capture" = "Звук при снимке";
@@ -394,7 +390,6 @@
 "Drag to the notch to pin" = "Перетащите к вырезу, чтобы закрепить";
 "Dragging" = "Перетаскивание";
 "Finder" = "Finder";
-"In the menu bar, %d of %d" = "В меню-баре, %d из %d";
 "Keyboard Shortcuts → Screenshots. Untick ⇧⌘3 and ⇧⌘4. Leave the rest on." = "«Сочетания клавиш» → «Снимки экрана». Снимите галочки с ⇧⌘3 и ⇧⌘4. Остальные оставьте.";
 "Moved %d items" = "Перемещено объектов: %d";
 "Moved 1 item" = "1 объект перемещён";
@@ -406,7 +401,6 @@
 "Pinned file %@, %@" = "Закреплённый файл %@, %@";
 "Pinned screenshot, %@" = "Закреплённый снимок, %@";
 "Pins" = "Закреплённые";
-"Pins kept in the menu bar" = "Закреплённые в меню-баре";
 "Pins what’s selected in Finder, and sends it flying to your pins." = "Закрепляет выбранное в Finder и отправляет к закреплённым.";
 "Screen and area, on the keys macOS uses for screenshots." = "Экран и область на клавишах, которыми macOS снимает экран.";
 "Select files in Finder, press it, and they fly to your pins." = "Выберите файлы в Finder, нажмите сочетание, и они улетят к закреплённым.";
@@ -480,7 +474,6 @@
 
 /* Background sidebar and pin filters */
 "Alignment" = "Выравнивание";
-"All %d" = "Все %d";
 "Apply Previous Settings" = "Применить прошлые настройки";
 "Audio and video" = "Аудио и видео";
 "Auto-balance" = "Автобаланс";
@@ -502,7 +495,6 @@
 "Save as Preset" = "Сохранить как пресет";
 "Save as Preset…" = "Сохранить как пресет…";
 "Screenshots" = "Снимки экрана";
-"Show" = "Показать";
 "Show less" = "Свернуть";
 "Show more" = "Показать все";
 "Wallpapers" = "Обои";
@@ -686,3 +678,16 @@
 "Nothing sensitive found. This is a helper, not a guarantee." = "Ничего чувствительного не найдено. Это помощник, а не гарантия.";
 "Rounded rectangle" = "Скруглённый прямоугольник";
 "Zoom" = "Масштаб";
+
+/* The pin tray */
+"%d of %d pins" = "Закреплено %d из %d";
+"%d picked" = "Выбрано: %d";
+"All" = "Все";
+"Click the menu bar icon to see your pins" = "Щёлкните значок в меню-баре, чтобы увидеть закреплённое";
+"Click to see your pins" = "Щёлкните, чтобы увидеть закреплённое";
+"Keep them" = "Оставить";
+"Open on hover" = "Открывать при наведении";
+"Rest the pointer on the notch to see your pins. It closes as you move away." = "Задержите указатель на вырезе, чтобы увидеть закреплённое. Он закроется, когда вы уберёте указатель.";
+"Screenshot" = "Снимок";
+"Show in Finder" = "Показать в Finder";
+"Unpin all" = "Открепить все";

@@ -68,6 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
         HotKeyCenter.reload()
         ScreenCapturer.warmUp()
+        EvenIcon.prepare()
         NotchDrop.shared.start()
         FinderBridge.shared.start()
         CaptureHistory.shared.start()

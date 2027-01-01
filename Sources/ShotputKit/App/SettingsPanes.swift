@@ -619,7 +619,8 @@ struct PinsPane: View {
                                        options: Settings.Placement.allCases, label: \.title, selection: $settings.islandPlacement)
                     }
                     if NotchGeometry.hasHardwareNotch {
-                    SettingsToggle(title: L("Show pins beside the notch"), subtitle: L("Shotput’s icon and how many are waiting. Off, the notch stays bare until a drag."), symbol: "pin.fill", tint: Palette.Vivid.red, isOn: $settings.showsPinBadge)
+                        SettingsToggle(title: L("Open on hover"), subtitle: L("Rest the pointer on the notch to see your pins. It closes as you move away."), symbol: "cursorarrow.rays", tint: Palette.Vivid.blue, isOn: $settings.opensNotchOnHover)
+                        SettingsToggle(title: L("Show pins beside the notch"), subtitle: L("Shotput’s icon and how many are waiting. Off, the notch stays bare until a drag."), symbol: "pin.fill", tint: Palette.Vivid.red, isOn: $settings.showsPinBadge)
                     }
                 }
             }

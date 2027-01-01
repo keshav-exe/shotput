@@ -43,6 +43,7 @@ final class Settings: ObservableObject {
         static let cutsInFinder = "cutsInFinder"
         static let islandPlacement = "islandPlacement"
         static let showsPinBadge = "showsPinBadge"
+        static let opensNotchOnHover = "opensNotchOnHover"
         static let showsFlash = "showsFlash"
         static let timerSeconds = "timerSeconds"
         static let hidesDesktopIcons = "hidesDesktopIcons"
@@ -261,6 +262,8 @@ final class Settings: ObservableObject {
     @Published var islandPlacement: Placement { didSet { store(islandPlacement.rawValue, Key.islandPlacement) } }
     /// Pins wait beside the notch as a badge. Off, the notch stays bare until it's needed.
     @Published var showsPinBadge: Bool { didSet { store(showsPinBadge, Key.showsPinBadge) } }
+    /// Resting the pointer on the notch peeks at the pins. Off, it takes a click.
+    @Published var opensNotchOnHover: Bool { didSet { store(opensNotchOnHover, Key.opensNotchOnHover) } }
 
     /// The backdrop window captures get, or nil to keep them on transparency.
     var windowBackdrop: Backdrop.Style? {
@@ -287,6 +290,7 @@ final class Settings: ObservableObject {
         Key.recognizesShapes: true,
         Key.pinsDraggedFiles: true,
         Key.showsPinBadge: true,
+        Key.opensNotchOnHover: true,
         Key.showsFlash: true,
         Key.timerSeconds: 5,
     ]
@@ -332,6 +336,7 @@ final class Settings: ObservableObject {
         cutsInFinder = defaults.bool(forKey: Key.cutsInFinder)
         islandPlacement = Placement(rawValue: defaults.string(forKey: Key.islandPlacement) ?? "") ?? .builtIn
         showsPinBadge = defaults.bool(forKey: Key.showsPinBadge)
+        opensNotchOnHover = defaults.bool(forKey: Key.opensNotchOnHover)
 
         var loaded: [HotAction: Shortcut] = [:]
         if let data = defaults.data(forKey: Key.shortcuts),
@@ -395,6 +400,7 @@ final class Settings: ObservableObject {
         cutsInFinder = false
         islandPlacement = .builtIn
         showsPinBadge = true
+        opensNotchOnHover = true
         // History's own settings stay: a shorter keep would delete older captures there and then.
     }
 

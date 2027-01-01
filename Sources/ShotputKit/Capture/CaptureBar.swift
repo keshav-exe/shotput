@@ -212,7 +212,7 @@ struct CaptureBarView: View {
         .padding(.vertical, 6)
         .padding(.leading, 2)
         .padding(.trailing, 6)
-        .glassEffect(.regular, in: .rect(cornerRadius: 24, style: .continuous))
+        .liquidGlass(radius: 24)
         .padding(16)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Capture bar")
@@ -229,7 +229,7 @@ struct CaptureBarView: View {
         VStack(spacing: 2) {
             Text(title)
                 .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
                 .fixedSize()
             HStack(spacing: 2) {
                 ForEach(modes) { mode in
@@ -274,21 +274,5 @@ private struct BarTile: View {
         .buttonStyle(QuietButtonStyle(shape: AnyShape(RoundedRectangle(cornerRadius: 14, style: .continuous))))
         .help("\(mode.help)  \(mode.key)")
         .accessibilityLabel(mode.help)
-    }
-}
-
-/// A bare control that shows a soft fill on hover and shrinks a touch when pressed.
-private struct QuietButtonStyle: ButtonStyle {
-    var shape: AnyShape
-    @State private var hovered = false
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .contentShape(shape)
-            .background(shape.fill(.primary.opacity(configuration.isPressed ? 0.14 : hovered ? 0.08 : 0)))
-            .scaleEffect(configuration.isPressed ? 0.97 : 1)
-            .animation(.snappy(duration: 0.15), value: configuration.isPressed)
-            .animation(.easeOut(duration: 0.12), value: hovered)
-            .onHover { hovered = $0 }
     }
 }

@@ -1,9 +1,16 @@
 import AppKit
 import SwiftUI
 
-/// What a preview's controls can do, in the order the dock shows them.
+/// What the controls over a picture can do, on a preview and in the pin tray.
 enum PreviewAction: CaseIterable {
-    case annotate, copy, save, float, pin
+    case annotate, copy, save, float, pin, open, reveal
+
+    /// A preview's, in the order its dock shows them.
+    static let onPreview: [PreviewAction] = [.annotate, .copy, .save, .float, .pin]
+    /// A pinned picture's. Unpinning is the button in the corner.
+    static let onPinnedImage: [PreviewAction] = [.annotate, .copy, .save, .float]
+    /// Any other pinned file's.
+    static let onPinnedFile: [PreviewAction] = [.open, .copy, .reveal]
 
     var icon: Icon {
         switch self {
@@ -12,6 +19,8 @@ enum PreviewAction: CaseIterable {
         case .save: .save
         case .float: .float
         case .pin: .pin
+        case .open: .arrow
+        case .reveal: .folder
         }
     }
 
@@ -21,7 +30,9 @@ enum PreviewAction: CaseIterable {
         case .copy: L("Copy again")
         case .save: L("Save")
         case .float: L("Float on screen")
-        case .pin: L("Pin to the menu bar")
+        case .pin: L("Pin")
+        case .open: L("Open")
+        case .reveal: L("Show in Finder")
         }
     }
 }
@@ -39,44 +50,63 @@ final class PreviewDockModel: ObservableObject {
 /// answers clicks here, so the rest of the card stays free for clicking and dragging.
 struct PreviewDockLayout {
     static let padding: CGFloat = 4
-    static let inset: CGFloat = 8
-    static let closeSide: CGFloat = 30
 
     let size: CGSize
+    var count = PreviewAction.onPreview.count
+    /// A pin in the tray: the same controls, a size down.
+    var isCompact = false
+
+    var inset: CGFloat { isCompact ? 6 : 8 }
+    var closeSide: CGFloat { isCompact ? 26 : 30 }
+    /// How big each icon looks (see EvenIcon).
+    var symbolSize: CGFloat { isCompact ? 14.5 : 17 }
 
     /// Square, and as big as the card has room for.
     var cell: CGFloat {
-        let count = CGFloat(PreviewAction.allCases.count)
-        return min(40, (size.width - Self.inset * 2 - Self.padding * 2) / count)
+        min(isCompact ? 34 : 40, (size.width - inset * 2 - Self.padding * 2) / CGFloat(count))
     }
 
     var dock: CGRect {
-        let width = cell * CGFloat(PreviewAction.allCases.count) + Self.padding * 2
+        let width = cell * CGFloat(count) + Self.padding * 2
         let height = cell + Self.padding * 2
-        return CGRect(x: (size.width - width) / 2, y: size.height - Self.inset - height, width: width, height: height)
+        return CGRect(x: (size.width - width) / 2, y: size.height - inset - height, width: width, height: height)
     }
 
     var close: CGRect {
-        CGRect(x: size.width - Self.inset - Self.closeSide, y: Self.inset, width: Self.closeSide, height: Self.closeSide)
+        CGRect(x: size.width - inset - closeSide, y: inset, width: closeSide, height: closeSide)
     }
 
     func center(of index: Int) -> CGFloat { Self.padding + cell * (CGFloat(index) + 0.5) }
 
+    /// Where the name of the action pointed at sits, just above the dock.
+    var captionY: CGFloat { dock.minY - (isCompact ? 26 : 28) }
+
     func index(at x: CGFloat) -> Int {
-        min(max(Int((x - Self.padding) / cell), 0), PreviewAction.allCases.count - 1)
+        min(max(Int((x - Self.padding) / cell), 0), count - 1)
     }
 }
 
-/// Holds the controls over a preview. It tracks the pointer itself: previews live in a panel that
+/// Holds the controls over a preview or a pin. It tracks the pointer itself: previews live in a panel that
 /// never becomes key, where hover has to work all the same.
 final class PreviewDockHost: NSHostingView<PreviewDock> {
     let model: PreviewDockModel
+    private let count: Int
+    private let isCompact: Bool
 
-    init(onAction: @escaping (PreviewAction) -> Void, onClose: @escaping () -> Void) {
+    init(
+        actions: [PreviewAction] = PreviewAction.onPreview, closeLabel: String = L("Dismiss"), isCompact: Bool = false,
+        onAction: @escaping (PreviewAction) -> Void, onClose: @escaping () -> Void
+    ) {
         let model = PreviewDockModel()
         self.model = model
-        super.init(rootView: PreviewDock(model: model, onAction: onAction, onClose: onClose))
+        count = actions.count
+        self.isCompact = isCompact
+        super.init(rootView: PreviewDock(
+            model: model, actions: actions, closeLabel: closeLabel, isCompact: isCompact, onAction: onAction, onClose: onClose
+        ))
         sizingOptions = []
+        // In the notch, the camera's safe area would push the controls down.
+        safeAreaRegions = []
         addTrackingArea(NSTrackingArea(
             rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self
         ))
@@ -88,11 +118,13 @@ final class PreviewDockHost: NSHostingView<PreviewDock> {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
+    private var controls: PreviewDockLayout { PreviewDockLayout(size: bounds.size, count: count, isCompact: isCompact) }
+
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         let p = convert(point, from: superview)
-        let layout = PreviewDockLayout(size: bounds.size)
+        let layout = controls
         guard model.isVisible, layout.dock.contains(p) || layout.close.contains(p) else { return nil }
         return super.hitTest(point)
     }
@@ -116,7 +148,7 @@ final class PreviewDockHost: NSHostingView<PreviewDock> {
     private func follow(_ event: NSEvent) { point(at: convert(event.locationInWindow, from: nil)) }
 
     func point(at p: CGPoint) {
-        let layout = PreviewDockLayout(size: bounds.size)
+        let layout = controls
         let x = layout.dock.contains(p) ? p.x - layout.dock.minX : nil
         if model.pointerX != x { model.pointerX = x }
         let close = layout.close.contains(p)
@@ -129,18 +161,20 @@ final class PreviewDockHost: NSHostingView<PreviewDock> {
 /// pointed at says what it does.
 struct PreviewDock: View {
     @ObservedObject var model: PreviewDockModel
+    let actions: [PreviewAction]
+    let closeLabel: String
+    let isCompact: Bool
     let onAction: (PreviewAction) -> Void
     let onClose: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private static let actions = PreviewAction.allCases
     /// Over the glass, so white symbols read on a white screenshot as well as a dark one. A tint
     /// would do it, but macOS fades tints in a window that isn't key, and a preview never is.
     private static let smoke = Color(nsColor: NSColor(hex: 0x191917, alpha: 0.58))
 
     var body: some View {
         GeometryReader { proxy in
-            let layout = PreviewDockLayout(size: proxy.size)
+            let layout = PreviewDockLayout(size: proxy.size, count: actions.count, isCompact: isCompact)
             let hovered = model.pointerX.map(layout.index(at:))
             ZStack(alignment: .topLeading) {
                 dock(layout, hovered: hovered)
@@ -149,7 +183,7 @@ struct PreviewDock: View {
                     .offset(x: layout.dock.minX, y: layout.dock.minY + (shown || reduceMotion ? 0 : 14))
                 caption(hovered)
                     .frame(width: proxy.size.width)
-                    .offset(y: layout.dock.minY - 28)
+                    .offset(y: layout.captionY)
                 close
                     .frame(width: layout.close.width, height: layout.close.height)
                     .scaleEffect(shown || reduceMotion ? 1 : 0.6)
@@ -163,13 +197,17 @@ struct PreviewDock: View {
 
     private var shown: Bool { model.isVisible }
 
+    /// A capture is on the clipboard already, so a preview copies it again. A pin is just copied.
+    private func name(_ action: PreviewAction) -> String {
+        action == .copy && isCompact ? L("Copy") : action.label
+    }
+
     private func dock(_ layout: PreviewDockLayout, hovered: Int?) -> some View {
         HStack(spacing: 0) {
-            ForEach(Array(Self.actions.enumerated()), id: \.offset) { index, action in
+            ForEach(Array(actions.enumerated()), id: \.offset) { index, action in
                 let done = action == .copy && model.copied
                 Button { onAction(action) } label: {
-                    Image(systemName: (done ? Icon.checkmark : action.icon).rawValue)
-                        .font(.system(size: 16, weight: .medium))
+                    EvenIcon(done ? .checkmark : action.icon, size: layout.symbolSize)
                         .foregroundStyle(done ? Color(nsColor: NSColor(hex: 0x5BD99A)) : .white)
                         .contentTransition(.symbolEffect(.replace))
                         .scaleEffect(swell(index, layout))
@@ -180,7 +218,7 @@ struct PreviewDock: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(DockButtonStyle())
-                .accessibilityLabel(action.label)
+                .accessibilityLabel(name(action))
             }
         }
         .padding(PreviewDockLayout.padding)
@@ -210,7 +248,7 @@ struct PreviewDock: View {
 
     /// What the action under the pointer does. Instant, where a tooltip makes you wait.
     private func caption(_ hovered: Int?) -> some View {
-        let text = hovered.map { Self.actions[$0] == .copy && model.copied ? L("Copied") : Self.actions[$0].label }
+        let text = hovered.map { actions[$0] == .copy && model.copied ? L("Copied") : name(actions[$0]) }
         return Text(text ?? " ")
             .font(.system(size: 11, weight: .semibold))
             .foregroundStyle(.white)
@@ -229,8 +267,7 @@ struct PreviewDock: View {
 
     private var close: some View {
         Button(action: onClose) {
-            Image(systemName: Icon.close.rawValue)
-                .font(.system(size: 12, weight: .bold))
+            EvenIcon(.close, size: isCompact ? 8.5 : 10, weight: .bold)
                 .foregroundStyle(.white)
                 .rotationEffect(.degrees(model.pointsAtClose && !reduceMotion ? 90 : 0))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -242,7 +279,7 @@ struct PreviewDock: View {
         .glassEffect(.regular, in: .circle)
         .scaleEffect(model.pointsAtClose && !reduceMotion ? 1.08 : 1)
         .animation(.spring(duration: 0.28, bounce: 0.3), value: model.pointsAtClose)
-        .accessibilityLabel(L("Dismiss"))
+        .accessibilityLabel(closeLabel)
     }
 }
 

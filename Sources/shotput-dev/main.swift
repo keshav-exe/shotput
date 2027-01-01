@@ -8,6 +8,7 @@
 //   shotput-dev fills out.png     draws shapes in every fill
 //   shotput-dev backdrops out.png one screenshot on a range of backgrounds
 //   shotput-dev stack out.png     stacks four previews in the corner, then fans them out
+//   shotput-dev glass out.png     the capture bar, notes and history strip over a white page
 //   shotput-dev dock out.png      the controls on a preview, in each state, captured from the screen
 //   shotput-dev float out.png     floats two screenshots, checks resizing and snapping, captures them
 //   shotput-dev live out.png      scrolls a window of its own on screen and captures it scrolling
@@ -165,6 +166,7 @@ case "settings": MainActor.assumeIsolated { settingsHarness(to: arguments[2]) }
 case "notch": MainActor.assumeIsolated { notchHarness(to: arguments[2]) }
 case "float": MainActor.assumeIsolated { floatHarness(to: arguments[2]) }
 case "stack": MainActor.assumeIsolated { stackHarness(to: arguments[2]) }
+case "glass": MainActor.assumeIsolated { glassHarness(to: arguments[2]) }
 case "dock": MainActor.assumeIsolated { dockHarness(to: arguments[2]) }
 case "fills": fillsHarness(to: arguments[2])
 case "backdrops": backdropsHarness(to: arguments[2])

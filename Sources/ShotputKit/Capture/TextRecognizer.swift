@@ -97,7 +97,7 @@ enum HUD {
     }
 }
 
-private struct HUDView: View {
+struct HUDView: View {
     let message: String
     let icon: Icon
 
@@ -106,7 +106,7 @@ private struct HUDView: View {
             .font(.callout.weight(.medium))
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
-            .glassEffect(.regular, in: .capsule)
+            .liquidGlass(radius: 20)
             .padding(12)
     }
 }

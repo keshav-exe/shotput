@@ -574,6 +574,7 @@ private final class PreviewView: NSView, NSDraggingSource {
         case .save: NSEvent.modifierFlags.contains(.option) ? onSavePath?() : onSave?()
         case .float: onFloat?()
         case .pin: onPin?()
+        case .open, .reveal: break
         }
     }
 

@@ -24,13 +24,14 @@ struct NotchDropView: View {
     let model: NotchDropModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private static let canvas = NotchGeometry.canvas
+
     var body: some View {
-        let size = model.size
         ZStack(alignment: .top) {
             Group {
                 if model.isMenuBar { MenuBarCard(model: model) } else { island }
             }
-            .frame(width: size.width, height: size.height, alignment: .top)
+            .frame(width: Self.canvas.width, height: Self.canvas.height, alignment: .top)
             .padding(.top, model.geometry?.topInset ?? 0)
 
             // Clove is wearing its own ears: the pins sit just past them, like a second live activity.
@@ -41,84 +42,74 @@ struct NotchDropView: View {
                     .transition(reduceMotion ? .opacity : .bubble)
             }
         }
-            .frame(width: NotchGeometry.canvas.width, height: NotchGeometry.canvas.height, alignment: .top)
-            .animation(animation, value: model.phase)
-            .animation(animation, value: size)
-            .animation(animation, value: model.showsSideBubble)
-            // Local, not preferred: in the guide's scene this mustn't turn the whole window dark.
-            .modifier(DarkOnNotch(isOn: !model.isMenuBar))
+        .frame(width: Self.canvas.width, height: Self.canvas.height, alignment: .top)
+        .animation(motion, value: model.phase)
+        .animation(motion, value: model.size)
+        .animation(motion, value: model.showsSideBubble)
+        // Local, not preferred: in the guide's scene this mustn't turn the whole window dark.
+        .environment(\.colorScheme, .dark)
     }
 
-    /// Springs in the manner of the Dynamic Island: panels open with a little life, the ears and
-    /// anything settling back to them move firmly with barely any give, and closing to the bare
-    /// notch has none at all, since it's only getting out of the way.
-    private var animation: Animation {
-        if reduceMotion { return .easeOut(duration: 0.16) }
+    /// The island is a physical thing, so it moves on springs, which also carry their speed through
+    /// when you change your mind halfway. Growing has a touch of give, the way the Dynamic Island
+    /// settles; shrinking is quicker and lands without overshoot, since it's only getting out of the
+    /// way. With Reduce Motion it simply changes.
+    private var motion: Animation? {
+        if reduceMotion { return nil }
         switch model.phase {
-        case .hidden: return .spring(response: 0.32, dampingFraction: 1)
-        case .badge, .armed: return .spring(response: 0.38, dampingFraction: 0.88)
-        default: return .spring(response: 0.44, dampingFraction: 0.8)
+        case .hidden, .badge: return .spring(response: 0.3, dampingFraction: 1)
+        case .armed: return .spring(response: 0.38, dampingFraction: 0.88)
+        default: return .spring(response: 0.4, dampingFraction: 0.8)
         }
     }
 
+    /// The glass arrives late and leaves early, so it's only seen still.
+    private func glassFade(showing: Bool, early: Double = 0) -> Animation? {
+        if reduceMotion { return nil }
+        return showing ? .easeOut(duration: 0.18 - early).delay(0.22 - early) : .easeOut(duration: 0.06)
+    }
+
+    /// The glass goes only once the black has covered it, or what's behind would flash through.
+    private var paneLeaving: Animation? { reduceMotion ? nil : .linear(duration: 0.01).delay(0.07) }
+
+    /// The island's outline, hung from the top centre of the canvas. Only this animates: the canvas
+    /// and everything laid out in it stay put, so the island can only ever grow out of the notch,
+    /// evenly to both sides.
     private var shape: NotchShape {
-        NotchShape(topRadius: model.shoulderRadius, bottomRadius: model.bottomRadius, isFloating: model.isFloating)
+        NotchShape(topRadius: model.shoulderRadius, bottomRadius: model.bottomRadius, isFloating: model.isFloating, hanging: model.size)
     }
 
     private var island: some View {
-        ZStack(alignment: .top) {
+        let isAway = model.phase == .hidden && !model.isHardware
+        return ZStack(alignment: .top) {
             background
-            // The content may be bigger than the island mid-spring: it hangs over a clear layer,
-            // so only the island's own size is laid out, and the shape trims what hasn't been
-            // uncovered yet.
             Color.clear
-                .overlay(alignment: .top) {
-                    content.padding(.horizontal, model.shoulderRadius)
-                }
+                .overlay(alignment: .top) { content }
                 .clipShape(shape)
         }
+        .contentShape(shape)
         // On a notch the closed island is the notch. Elsewhere it waits out of sight.
-        .opacity(model.phase == .hidden && !model.isHardware ? 0 : 1)
-        .scaleEffect(model.phase == .hidden && model.isFloating && !reduceMotion ? 0.82 : 1, anchor: .top)
-        .accessibilityElement(children: .combine)
+        .opacity(isAway ? 0 : 1)
+        .scaleEffect(isAway && !reduceMotion ? 0.82 : 1, anchor: .top)
+        .accessibilityElement(children: .contain)
     }
 
-    @ViewBuilder
+    /// Solid black while it moves, glass once it has landed.
     private var background: some View {
-        if model.isHardware || model.isFloating, model.isPanel {
-            // Solid black where the island meets the notch, so the camera cutout still
-            // disappears, then easing into Liquid Glass below it. The floating island meets no
-            // camera, so it needn't start solid.
-            let band = model.isFloating ? 0 : min(0.9, model.notchSize.height / max(model.size.height, 1))
-            let top = model.isFloating ? 0.78 : 1
-            ZStack {
-                Color.clear
-                    .glassEffect(.regular, in: shape)
-                shape.fill(LinearGradient(
-                    stops: [
-                        .init(color: .black.opacity(top), location: 0),
-                        .init(color: .black.opacity(top), location: band),
-                        .init(color: .black.opacity(0.72), location: min(1, band + 0.22)),
-                        .init(color: .black.opacity(0.58), location: 1),
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                ))
-                // Glass reshaped every frame smears into a grey slab, so the island grows as
-                // crisp black and the glass shows through once it has nearly opened.
-                shape
-                    .fill(.black)
-                    .transition(.identity)
-                    .modifier(GlassArrival(reduceMotion: reduceMotion))
-            }
-            .shadow(color: .black.opacity(0.32), radius: 22, y: 10)
-        } else if model.isHardware || model.isFloating {
-            shape.fill(.black)
-                .shadow(color: .black.opacity(model.isFloating ? 0.22 : 0), radius: 6, y: 2)
-        } else {
-            Color.clear
-                .glassEffect(.regular, in: shape)
-                .shadow(color: .black.opacity(model.isPanel ? 0.18 : 0), radius: 18, y: 8)
+        let expanded = model.isPanel
+        return ZStack {
+            GlassShadow(shape: shape, opacity: expanded ? 0.32 : 0, radius: 22, y: 10)
+            // Black at the camera, clearing away from it. Nothing behind the black until the
+            // island is nearly open.
+            LiquidGlass(shape: shape, height: model.size.height, camera: model.isFloating ? nil : model.notchSize)
+                .animation(expanded ? glassFade(showing: true, early: 0.06) : paneLeaving) { $0.opacity(expanded ? 1 : 0) }
+            // Solid while closed, so the tucked island is the notch's own black. It also stays solid
+            // while the shape grows or shrinks: glass reshaped every frame smears into a grey slab
+            // with a ghost of the tray in it. So the island morphs as crisp black, the glass shows
+            // through once it has nearly opened, and goes dark again the instant it starts to close.
+            shape
+                .fill(.black)
+                .animation(glassFade(showing: expanded)) { $0.opacity(expanded ? 0 : 1) }
         }
     }
 
@@ -151,17 +142,13 @@ struct NotchDropView: View {
                 .onTapGesture { model.openTray() }
                 .transition(reduceMotion ? .opacity : .ears)
         case .tray:
-            VStack(spacing: 0) {
-                Color.clear.frame(height: band)
-                TrayHost(view: model.trayView)
-                    .frame(width: PinTray.contentSize.width, height: PinTray.contentSize.height)
-                    // SwiftUI animates an AppKit view in from the top-left corner of the canvas, so
-                    // it'd slide in from the side. It's placed at once and fades in by itself.
-                    .transaction { $0.animation = nil }
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 2)
-            }
-            .transition(.contentReveal)
+            let size = PinTray.contentSize(for: model.trayChrome)
+            TrayHost(view: model.trayView, size: size)
+                .frame(width: size.width, height: size.height)
+                // SwiftUI animates an AppKit view in from the corner of the canvas, so it'd slide
+                // in from the side. It's placed at once, and fades in by itself.
+                .transaction { $0.animation = nil }
+                .transition(.asymmetric(insertion: .identity, removal: .opacity.animation(.easeIn(duration: 0.08))))
         case .armed:
             Ears(model: model)
                 .frame(height: rest)
@@ -174,23 +161,15 @@ struct NotchDropView: View {
                     .padding(.top, 2)
                     .padding(.bottom, 10)
             }
-            .transition(.contentReveal)
+            .transition(reduceMotion ? .opacity : .contentReveal)
         case .pinned, .alreadyPinned, .failed:
             VStack(spacing: 0) {
                 Color.clear.frame(height: band)
                 Moment(model: model)
                     .frame(maxHeight: .infinity)
             }
-            .transition(.blurReplace)
+            .transition(reduceMotion ? .opacity : .contentReveal)
         }
-    }
-}
-
-/// The island over a hardware notch is always dark, to match the black it grows out of.
-private struct DarkOnNotch: ViewModifier {
-    let isOn: Bool
-    func body(content: Content) -> some View {
-        if isOn { content.environment(\.colorScheme, .dark) } else { content }
     }
 }
 
@@ -203,21 +182,6 @@ private struct Reveal: ViewModifier {
             .scaleEffect(1 - 0.04 * amount, anchor: .top)
             .blur(radius: 8 * amount)
             .opacity(1 - amount)
-    }
-}
-
-/// The black over the glass: there as the panel appears, gone once it has nearly opened.
-private struct GlassArrival: ViewModifier {
-    let reduceMotion: Bool
-    @State private var isOpen = false
-
-    func body(content: Content) -> some View {
-        content
-            .opacity(isOpen ? 0 : 1)
-            .allowsHitTesting(false)
-            .onAppear {
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18).delay(0.2)) { isOpen = true }
-            }
     }
 }
 
@@ -255,7 +219,7 @@ private extension AnyTransition {
             insertion: .modifier(active: EarsEmerging(progress: 0), identity: EarsEmerging(progress: 1))
                 .animation(.spring(response: 0.42, dampingFraction: 0.82).delay(0.05)),
             removal: .modifier(active: EarsEmerging(progress: 0), identity: EarsEmerging(progress: 1))
-                .animation(.easeIn(duration: 0.14))
+                .animation(.easeIn(duration: 0.07))
         )
     }
 
@@ -295,13 +259,12 @@ private struct MenuBarCard: View {
         VStack(spacing: 0) {
             Color.clear.frame(height: model.notchSize.height + NotchDropModel.menuBarGap)
             ZStack {
-                Color.clear
-                    .glassEffect(.regular, in: shape)
+                GlassShadow(shape: shape, opacity: model.isPanel ? 0.32 : 0.2, radius: 18, y: 8)
+                LiquidGlass(shape: shape)
                 content
                     .clipShape(shape)
             }
             .frame(width: card.width, height: card.height)
-            .shadow(color: .black.opacity(model.isPanel ? 0.2 : 0.12), radius: 18, y: 8)
             .opacity(isHidden ? 0 : 1)
             .offset(y: isHidden && !reduceMotion ? -10 : 0)
             .scaleEffect(isHidden && !reduceMotion ? 0.94 : 1, anchor: .top)
@@ -314,8 +277,7 @@ private struct MenuBarCard: View {
         switch model.phase {
         case .hidden, .armed, .badge, .tray:
             HStack(spacing: 6) {
-                Image(systemName: "pin.fill")
-                    .font(.system(size: 11, weight: .semibold))
+                EvenIcon("pin.fill", size: 11.5, weight: .semibold)
                     .foregroundStyle(Palette.accent.color)
                     .rotationEffect(.degrees(-18))
                 Text("\(model.payload.count)")
@@ -348,14 +310,14 @@ private struct EarsRow: View {
 
     var body: some View {
         HStack(spacing: 0) {
+            // As far from the outer edge as the count on the other side.
             AppMark()
-                .padding(.trailing, 9)
-                .frame(width: NotchDropModel.earWidth, alignment: .trailing)
+                .padding(.leading, 8)
+                .frame(width: NotchDropModel.earWidth, alignment: .leading)
             Color.clear
                 .frame(width: model.notchSize.width)
             HStack(spacing: 3) {
-                Image(systemName: "pin.fill")
-                    .font(.system(size: 10, weight: .semibold))
+                EvenIcon("pin.fill", size: 10.5, weight: .semibold)
                     .foregroundStyle(Palette.accent.color)
                     .rotationEffect(.degrees(-18))
                     .symbolEffect(.bounce, value: reduceMotion ? 0 : bump)
@@ -364,8 +326,7 @@ private struct EarsRow: View {
                     .foregroundStyle(.white.opacity(0.94))
                     .contentTransition(.numericText(value: Double(count)))
             }
-            .padding(.leading, 8)
-            .frame(width: NotchDropModel.earWidth, alignment: .leading)
+            .frame(width: NotchDropModel.earWidth)
         }
         .animation(.spring(duration: 0.3, bounce: 0.3), value: count)
     }
@@ -420,8 +381,7 @@ private struct SideBubble: View {
     var body: some View {
         Button(action: model.openTray) {
             HStack(spacing: 3) {
-                Image(systemName: "pin.fill")
-                    .font(.system(size: 10, weight: .semibold))
+                EvenIcon("pin.fill", size: 10.5, weight: .semibold)
                     .foregroundStyle(Palette.accent.color)
                     .rotationEffect(.degrees(-18))
                     .symbolEffect(.bounce, value: reduceMotion ? 0 : model.bump)
@@ -445,6 +405,7 @@ private struct SideBubble: View {
 /// The tray's AppKit content, shown inside the island.
 private struct TrayHost: NSViewRepresentable {
     let view: NSView?
+    let size: CGSize
 
     func makeNSView(context: Context) -> NSView {
         let container = NSView()
@@ -458,18 +419,16 @@ private struct TrayHost: NSViewRepresentable {
     }
 
     private func place(_ view: NSView?, in container: NSView) {
-        // A tray redrawn after its pins changed swaps in place; only a tray that's opening fades.
-        let isOpening = container.subviews.isEmpty
         container.subviews.forEach { $0.removeFromSuperview() }
         guard let view else { return }
-        view.frame = CGRect(origin: .zero, size: PinTray.contentSize)
+        view.frame = CGRect(origin: .zero, size: size)
         container.addSubview(view)
-        guard isOpening, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
-        // Waits for the island to have mostly opened around it, then comes up.
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        // Comes up as the island opens over it, already in its place.
         view.alphaValue = 0
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
             NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.22
+                context.duration = 0.26
                 context.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 view.animator().alphaValue = 1
             }
@@ -505,24 +464,15 @@ private struct DropWell: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            HStack(spacing: 3) {
-                Image(systemName: "pin")
-                    .font(.system(size: 9.5, weight: .semibold))
-                Text("\(model.total)/\(PinStore.limit)")
-                    .font(.system(size: 11, weight: .semibold))
-            }
-            .foregroundStyle(.tertiary)
-            .padding(.horizontal, 7)
-            .frame(height: 20)
-            .background(Color.primary.opacity(0.07), in: .capsule)
-            .help(model.total >= PinStore.limit ? L("The oldest pin makes room") : L("Pins kept in the menu bar"))
+            PinCount(total: model.total)
         }
         .padding(.horizontal, 14)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(well.fill(isTargeted ? accent.opacity(0.16) : Color.primary.opacity(0.04)))
         .overlay(
-            well.strokeBorder(style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
-                .foregroundStyle(isTargeted ? accent : Color.primary.opacity(0.22))
+            // The dashes close up into a line once letting go would land here.
+            well.strokeBorder(style: StrokeStyle(lineWidth: 1.5, dash: isTargeted ? [] : [5, 4]))
+                .foregroundStyle(isTargeted ? accent.opacity(0.9) : Color.primary.opacity(0.22))
         )
         .scaleEffect(isTargeted && !reduceMotion ? 1.015 : 1)
         .animation(.spring(duration: 0.28, bounce: 0.25), value: isTargeted)
@@ -580,19 +530,32 @@ private struct FannedIcons: View {
 
 // MARK: - Moment
 
-/// What happened, said once, before the island closes over it.
+/// What happened, said once, before the island closes over it: the thing itself with a tick on it,
+/// so it's plain what was pinned, and how many pins that makes. A click opens them.
 private struct Moment: View {
     let model: NotchDropModel
+    @State private var hasLanded = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var showsPicture: Bool { model.phase != .failed && !model.payload.icons.isEmpty }
 
     var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: symbol)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(tint)
-                .frame(width: 32, height: 32)
-                .background(tint.opacity(0.16), in: .circle)
-                .symbolEffect(.bounce, value: model.phase)
-            VStack(alignment: .leading, spacing: 1) {
+        HStack(spacing: 14) {
+            if showsPicture {
+                FannedIcons(payload: model.payload, isLifted: false)
+                    .frame(width: 52, height: 44)
+                    .overlay(alignment: .bottomTrailing) {
+                        mark(size: 18, symbol: 9)
+                            .background(Circle().fill(.black).padding(-2))
+                            .offset(x: 3, y: 1)
+                            .scaleEffect(hasLanded || reduceMotion ? 1 : 0.2)
+                            .opacity(hasLanded ? 1 : 0)
+                    }
+            } else {
+                mark(size: 34, symbol: 14)
+                    .scaleEffect(hasLanded || reduceMotion ? 1 : 0.6)
+            }
+            VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.system(size: 13, weight: .semibold))
                     .lineLimit(1)
@@ -600,11 +563,25 @@ private struct Moment: View {
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .truncationMode(.middle)
             }
-            Spacer(minLength: 0)
+            Spacer(minLength: 8)
+            if model.phase != .failed { PinCount(total: model.total) }
         }
-        .padding(.horizontal, 14)
+        .padding(.leading, showsPicture ? 18 : 16)
+        .padding(.trailing, 16)
+        // The tick lands a beat after the island has opened, so it's seen landing.
+        .onAppear {
+            withAnimation(reduceMotion ? .easeOut(duration: 0.16) : .spring(duration: 0.4, bounce: 0.45).delay(0.18)) { hasLanded = true }
+        }
         .accessibilityElement(children: .combine)
+    }
+
+    private func mark(size: CGFloat, symbol: CGFloat) -> some View {
+        EvenIcon(self.symbol, size: symbol, weight: .bold)
+            .foregroundStyle(showsPicture ? .black.opacity(0.8) : tint)
+            .frame(width: size, height: size)
+            .background(tint.opacity(showsPicture ? 1 : 0.16), in: .circle)
     }
 
     private var symbol: String {
@@ -619,7 +596,7 @@ private struct Moment: View {
         switch model.phase {
         case .alreadyPinned: Palette.accent.color
         case .failed: .yellow
-        default: .green
+        default: Color(nsColor: NSColor(hex: 0x5BD99A))
         }
     }
 
@@ -632,10 +609,31 @@ private struct Moment: View {
     }
 
     private var detail: String {
-        switch model.phase {
-        case .pinned: String(format: L("In the menu bar, %d of %d"), model.total, PinStore.limit)
-        case .alreadyPinned: L("It’s in the menu bar")
-        default: L("Only files and pictures can be pinned")
+        guard model.phase != .failed else { return L("Only files and pictures can be pinned") }
+        if let name = model.payload.name { return name }
+        if model.payload.capture != nil { return L("This screenshot") }
+        return model.isMenuBar ? L("Click the menu bar icon to see your pins") : L("Click to see your pins")
+    }
+}
+
+/// How many pins there are, of how many there can be.
+private struct PinCount: View {
+    let total: Int
+
+    var body: some View {
+        HStack(spacing: 3) {
+            EvenIcon("pin.fill", size: 9.5, weight: .semibold)
+                .rotationEffect(.degrees(-18))
+            Text(verbatim: "\(total)/\(PinStore.limit)")
+                .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                .contentTransition(.numericText(value: Double(total)))
         }
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 8)
+        .frame(height: 22)
+        .background(Color.primary.opacity(0.08), in: .capsule)
+        .help(total >= PinStore.limit ? L("The oldest pin makes room") : "")
+        .accessibilityElement()
+        .accessibilityLabel(String(format: L("%d of %d pins"), total, PinStore.limit))
     }
 }

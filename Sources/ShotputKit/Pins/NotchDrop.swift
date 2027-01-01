@@ -59,6 +59,8 @@ final class NotchDropModel {
     /// a thin margin on the floating island, which has no camera to clear.
     var band: CGFloat { isFloating ? 6 : notchSize.height }
     var notchSize: CGSize { geometry?.size ?? CGSize(width: 190, height: 32) }
+    /// How the tray's top line sits: around the camera, or plainly where there's none.
+    var trayChrome: PinTray.Chrome { PinTray.Chrome(geometry) }
 
     var isPanel: Bool {
         switch phase {
@@ -103,14 +105,16 @@ final class NotchDropModel {
         }
         let body: CGSize
         switch phase {
+        // Tucked just inside the hardware notch, so nothing shows around it: it's only where the
+        // island grows from.
+        case .hidden where isHardware: return CGSize(width: notch.width - 4, height: notch.height - 2)
         case .hidden: body = notch
         case .armed, .badge: body = CGSize(width: notch.width + Self.earWidth * 2, height: notch.height)
         case .tray:
-            let tray = PinTray.contentSize
-            body = CGSize(width: max(tray.width + 8, notch.width + 150), height: band + tray.height + 6)
+            body = PinTray.contentSize(for: trayChrome)
         case .near: body = CGSize(width: max(360, notch.width + 150), height: band + 84)
         case .targeted: body = CGSize(width: max(388, notch.width + 178), height: band + 96)
-        case .pinned, .alreadyPinned, .failed: body = CGSize(width: max(340, notch.width + 130), height: band + (isFloating ? 66 : 60))
+        case .pinned, .alreadyPinned, .failed: body = CGSize(width: max(372, notch.width + 130), height: band + (isFloating ? 66 : 62))
         }
         return CGSize(width: body.width + shoulderRadius(for: phase) * 2, height: body.height)
     }
@@ -140,7 +144,8 @@ final class NotchDropModel {
         // Floating free of the screen's edge, there's no menu bar to pour out of.
         if isFloating { return 0 }
         return switch phase {
-        case .hidden, .armed, .badge: 6
+        case .hidden: isHardware ? 0 : 6
+        case .armed, .badge: 6
         default: Self.shoulder
         }
     }
@@ -149,7 +154,9 @@ final class NotchDropModel {
 
     var bottomRadius: CGFloat {
         switch phase {
-        case .hidden, .armed, .badge: isHardware ? 10 : notchSize.height / 2
+        // Rounder than the notch's own corners, so it stays inside them.
+        case .hidden: isHardware ? 12 : notchSize.height / 2
+        case .armed, .badge: isHardware ? 10 : notchSize.height / 2
         case .pinned, .alreadyPinned, .failed: 22
         case .near, .targeted, .tray: 26
         }
@@ -159,8 +166,9 @@ final class NotchDropModel {
 /// Shotput's pins live in the notch, both ways in and out:
 /// - Drag anything pinnable (a preview, or files from Finder or any other app) and the notch grows
 ///   ears, opens into a well as the drag comes close, and pins what's let go over it.
-/// - At rest it wears its pins like a badge: ears with a pin and how many. Hover to peek at the
-///   tray, click to open it; Esc or a click anywhere else closes it. The bare notch opens it too.
+/// - At rest it wears its pins like a badge: ears with a pin and how many. Hover the notch to peek
+///   at the tray, which closes as the pointer leaves; click to open it, and it stays until Esc, a
+///   click on the notch, or a click anywhere else. The bare notch opens the same way, as Clove does.
 /// - With Clove running the notch itself is Clove's to open, so only the ears answer the pointer;
 ///   clicking them claims the notch (Clove folds) and opens the tray there. While Clove's own
 ///   island is open the ears step out of its way.
@@ -193,6 +201,14 @@ final class NotchDrop {
     /// The tray was clicked open, or clicked into: it stays until Esc or a click elsewhere.
     /// Peeked open by hovering, it closes as the pointer leaves.
     private var isTrayFocused = false
+    /// While the tray is open just to look, checks now and then that the pointer is still near it.
+    /// Pointer moves alone can't be trusted to close it: none arrive while you type.
+    private var peekWatch: Timer?
+    /// A click on the notch just closed the tray, with the pointer still on it: hovering mustn't
+    /// open it again until the pointer has been away.
+    private var hoverPaused = false
+    private var hoverResumes = Date.distantPast
+
     private init() {
         window.contentView = NotchDropHostingView(model: model)
 
@@ -273,7 +289,7 @@ final class NotchDrop {
         if count > model.total { model.bump += 1 }
         model.total = count
         if model.phase == .tray {
-            model.trayView = PinTray.shared.refreshedNotchContent()
+            PinTray.shared.sync(animated: true)
         } else {
             refreshRest()
         }
@@ -352,7 +368,6 @@ final class NotchDrop {
         guard model.geometry != geometry || !window.isVisible else { return }
         model.geometry = geometry
         window.setFrame(geometry.windowFrame, display: true)
-        window.appearance = geometry.isMenuBar ? nil : NSAppearance(named: .darkAqua)
     }
 
     // MARK: Following the display you're using
@@ -408,14 +423,16 @@ final class NotchDrop {
         collapseTask?.cancel()
         if model.phase != .tray {
             // A notch stays put; without one, the tray opens on the display you're pointing at.
+            // An island already saying something opens where it is.
             guard let resting = NotchGeometry.resting() else { return }
-            let geometry = resting.isFloating ? (NotchGeometry.underPointer() ?? resting) : resting
+            let geometry = model.isMoment ? (model.geometry ?? resting)
+                : resting.isFloating ? (NotchGeometry.underPointer() ?? resting) : resting
             place(geometry)
             // Clove folds on the claim, so the tray opens out of a bare notch.
             if NotchApps.companionIsRunning { NotchApps.claim() }
             model.showsSideBubble = false
             model.total = PinStore.shared.pins.count
-            model.trayView = PinTray.shared.notchContent { [weak self] in self?.closeTray() }
+            model.trayView = PinTray.shared.notchContent(model.trayChrome) { [weak self] in self?.closeTray() }
             window.orderFrontRegardless()
             model.phase = .tray
         }
@@ -423,6 +440,8 @@ final class NotchDrop {
             isTrayFocused = true
             window.allowsKey = true
             window.makeKey()
+        } else {
+            watchPeek()
         }
         hideZones()
         watchPointerForTray()
@@ -434,6 +453,8 @@ final class NotchDrop {
         hoverTask?.cancel()
         stopWatchingPointer()
         isTrayFocused = false
+        hoverPaused = notchRect.contains(NSEvent.mouseLocation)
+        hoverResumes = Date().addingTimeInterval(3)
         if window.isKeyWindow { window.resignKey() }
         window.allowsKey = false
         PinTray.shared.notchDidClose()
@@ -441,12 +462,44 @@ final class NotchDrop {
         collapseTask?.cancel()
         collapseTask = Task { [weak self] in
             // The tray leaves while the island closes over it.
-            try? await Task.sleep(for: .milliseconds(450))
+            try? await Task.sleep(for: .milliseconds(350))
             guard let self, !Task.isCancelled, self.model.isResting else { return }
             self.model.trayView = nil
             NotchApps.release()
             self.refreshRest()
         }
+    }
+
+    private func watchPeek() {
+        guard peekWatch == nil else { return }
+        let timer = Timer(timeInterval: 0.75, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkPeek() }
+        }
+        timer.tolerance = 0.25
+        RunLoop.main.add(timer, forMode: .common)
+        peekWatch = timer
+    }
+
+    private func checkPeek() {
+        guard model.phase == .tray, !isTrayFocused else {
+            peekWatch?.invalidate()
+            peekWatch = nil
+            return
+        }
+        // A pin on its way out, or a pin's menu, reaches past the tray without leaving it.
+        guard NSEvent.pressedMouseButtons == 0, RunLoop.current.currentMode != .eventTracking else { return }
+        if !isNearIsland(NSEvent.mouseLocation) { closeTray() }
+    }
+
+    /// A little slack round the edge, so a pointer that drifts off for a moment doesn't snap it shut.
+    private func isNearIsland(_ location: CGPoint) -> Bool {
+        model.geometry?.hangingRect(model.size).insetBy(dx: -14, dy: -14).contains(location) ?? false
+    }
+
+    /// The hardware notch itself, in the middle of the island's top line.
+    private var notchRect: CGRect {
+        guard let geometry = model.geometry, geometry.isHardware else { return .zero }
+        return geometry.hangingRect(CGSize(width: geometry.size.width, height: geometry.size.height + 4))
     }
 
     // MARK: Pointer
@@ -473,13 +526,17 @@ final class NotchDrop {
 
     private func updateZones() {
         guard let geometry = model.geometry, window.isVisible, model.isResting, !isBusy else { return hideZones() }
-        let rects = restingHotRects(geometry)
+        updateZones(to: restingHotRects(geometry))
+    }
+
+    private func updateZones(to rects: [CGRect]) {
         while zones.count < rects.count {
             let zone = HotZone(level: NSWindow.Level(rawValue: window.level.rawValue + 1))
             zone.onEnter = { [weak self] in self?.zoneEntered() }
             zone.onExit = { [weak self] in
                 self?.hoverTask?.cancel()
                 self?.hoverTask = nil
+                self?.hoverPaused = false
             }
             zone.onClick = { [weak self] in self?.openTray(focused: true) }
             zones.append(zone)
@@ -500,13 +557,15 @@ final class NotchDrop {
         zones.forEach { $0.orderOut(nil) }
     }
 
-    /// Hovering the badge, or the bubble beside Clove's ears, peeks at the tray. The bare notch
-    /// only opens on a click.
+    /// Hovering the notch, its ears, or the bubble beside Clove's peeks at the tray. Passing by
+    /// never opens it: the pointer has to rest there a moment.
     private func zoneEntered() {
-        guard model.phase == .badge || (model.phase == .hidden && model.showsSideBubble),
+        if hoverPaused, Date() < hoverResumes { return }
+        hoverPaused = false
+        guard Settings.shared.opensNotchOnHover, model.isResting,
               NSEvent.pressedMouseButtons == 0, hoverTask == nil else { return }
         hoverTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(160))
+            try? await Task.sleep(for: .milliseconds(140))
             guard let self, !Task.isCancelled else { return }
             self.hoverTask = nil
             if self.model.isResting, self.zones.contains(where: { $0.isVisible && $0.frame.contains(NSEvent.mouseLocation) }) {
@@ -541,6 +600,8 @@ final class NotchDrop {
         trayMonitors = []
         leaveTask?.cancel()
         leaveTask = nil
+        peekWatch?.invalidate()
+        peekWatch = nil
         setIgnoresPointer(true)
     }
 
@@ -557,8 +618,14 @@ final class NotchDrop {
         guard model.phase == .tray else { return stopWatchingPointer() }
         if event.type == .leftMouseDown || event.type == .rightMouseDown {
             if isLocal && event.window === window {
-                // A click into a peeked tray keeps it open.
-                if !isTrayFocused {
+                // A click into a peeked tray keeps it open. Once it's staying, a click on the
+                // notch itself closes it.
+                if isTrayFocused {
+                    if event.type == .leftMouseDown, notchRect.contains(NSEvent.mouseLocation) {
+                        closeTray()
+                        return
+                    }
+                } else {
                     isTrayFocused = true
                     window.allowsKey = true
                     window.makeKey()
@@ -582,13 +649,12 @@ final class NotchDrop {
         let island = geometry.hangingRect(model.size)
         setIgnoresPointer(!island.insetBy(dx: -2, dy: -2).contains(location))
         guard !isTrayFocused else { return }
-        // A little slack round the edge, so a pointer that drifts off for a moment doesn't snap it shut.
-        if island.insetBy(dx: -14, dy: -14).contains(location) {
+        if isNearIsland(location) {
             leaveTask?.cancel()
             leaveTask = nil
         } else if leaveTask == nil {
             leaveTask = Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(220))
+                try? await Task.sleep(for: .milliseconds(200))
                 guard let self, !Task.isCancelled else { return }
                 self.leaveTask = nil
                 if !self.isTrayFocused { self.closeTray() }
@@ -693,7 +759,6 @@ final class NotchDrop {
             model.phase = model.isResting && model.geometry == geometry ? model.phase : .hidden
             model.geometry = geometry
             window.setFrame(geometry.windowFrame, display: true)
-            window.appearance = geometry.isMenuBar ? nil : NSAppearance(named: .darkAqua)
         }
         // The well's own size, flush with the top, plus a little slack below it.
         let well = geometry.hangingRect(model.size(for: .targeted))
@@ -779,6 +844,7 @@ final class NotchDrop {
             if delay > .zero { try? await Task.sleep(for: delay) }
             guard let self, !Task.isCancelled else { return }
             self.catcher.orderOut(nil)
+            self.hideZones()
             // Back to rest: the badge if there are pins, else the bare notch. When rest is on
             // another display, fade out here first, so the badge never shows on the wrong one.
             self.model.total = PinStore.shared.pins.count
@@ -887,7 +953,30 @@ final class NotchDrop {
         } else {
             model.phase = already ? .alreadyPinned : .failed
         }
-        collapse(after: .milliseconds(count > 0 ? 1500 : 1800))
+        letMomentOpen()
+        settle(after: .milliseconds(count > 0 ? 1300 : 1800), opensUnderPointer: count > 0)
+    }
+
+    /// While the island says how it went, a click on it opens the pins.
+    private func letMomentOpen() {
+        guard Settings.shared.pinTarget == .notch, let geometry = model.geometry else { return }
+        updateZones(to: [geometry.hangingRect(model.size)])
+    }
+
+    /// The moment has been read. With the pointer still on it, as it is after a drop, the island
+    /// opens onto the pins, the new one in front; otherwise it gets out of the way.
+    private func settle(after delay: Duration, opensUnderPointer: Bool) {
+        collapseTask?.cancel()
+        collapseTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard let self, !Task.isCancelled else { return }
+            if opensUnderPointer, Settings.shared.pinTarget == .notch, Settings.shared.opensNotchOnHover,
+               NSEvent.pressedMouseButtons == 0, self.model.isMoment, self.isNearIsland(NSEvent.mouseLocation) {
+                self.openTray(focused: false)
+            } else {
+                self.collapse()
+            }
+        }
     }
 
     // MARK: Reading the drag
@@ -965,6 +1054,10 @@ final class NotchWindow: NSPanel {
         collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
         isOpaque = false
         backgroundColor = .clear
+        // The island is black glass in either theme.
+        appearance = NSAppearance(named: .darkAqua)
+        // Its buttons are symbols, so their names have to show while another app is in front.
+        allowsToolTipsWhenApplicationIsInactive = true
         // The island draws its own shadow, only once it's open; a window shadow would outline
         // the whole canvas.
         hasShadow = false

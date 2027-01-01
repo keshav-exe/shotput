@@ -64,6 +64,22 @@ checks.append { expect(hits(second) && hits(CGPoint(x: layout.close.midX, y: lay
             }
         }
     }
+    // Every icon that stands in a row looks as big as the others, in the middle of its space.
+    let start = Date()
+    let names = PreviewAction.allCases.map(\.icon.rawValue) + PinStore.Pin.Kind.allCases.map(\.symbol)
+        + ["checkmark", "xmark", "viewfinder", "macwindow", "text.viewfinder", "checkmark.circle", "trash", "pin.slash"]
+    for name in names { _ = SymbolInk.of(name, weight: .medium) }
+    print("  measured \(names.count) icons in \(Int(Date().timeIntervalSince(start) * 1000)) ms")
+    for name in names {
+        guard let ink = SymbolInk.bounds(of: EvenIcon(name, size: 17), side: 40, scale: 8) else {
+            expect(false, "\(name) draws")
+            continue
+        }
+        let off = max(abs(ink.midX - 20), abs(ink.midY - 20))
+        let looks = (ink.width * ink.height).squareRoot()
+        expect(off < 0.3 && looks > 15 && looks < 17.5 && max(ink.width, ink.height) < 20.9,
+               "\(name) is centered and even: off \(String(format: "%.2f", off)), looks \(String(format: "%.1f", looks)), font \(String(format: "%.1f", EvenIcon(name, size: 17).fitted.fontSize))")
+    }
     let panel = NSPanel(contentRect: root.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
     panel.contentView = root
     panel.level = .floating

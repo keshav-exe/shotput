@@ -1,60 +1,85 @@
 import AppKit
+import SwiftUI
 
 /// The pinned captures and files, in the notch island (see NotchDrop) or, with pins set to the
-/// menu bar, in a popover under the icon. The same content either way: in a strip that scrolls
-/// sideways. A transient popover, so Esc and clicks elsewhere close it the way they close any
-/// popover; a pin that gets used closes it too. ⌘-click, ⇧-click, or Select picks several pins
-/// to copy, drag, or unpin together. With more than one kind of thing pinned, filters narrow the
-/// strip to one kind, and dragging a pin sideways within the tray reorders it.
+/// menu bar, in a popover under the icon. The same content either way: what's pinned and what to
+/// do with it along the top, a capture a click away, and the pins in a strip that scrolls sideways.
+/// A transient popover, so Esc and clicks elsewhere close it the way they close any popover; a pin
+/// that gets used closes it too. ⌘-click, ⇧-click, or Select picks several pins to copy, drag, or
+/// unpin together. With more than one kind of thing pinned, filters narrow the strip to one kind,
+/// and dragging a pin sideways within the tray reorders it.
 @MainActor
 final class PinTray: NSObject, NSPopoverDelegate {
     static let shared = PinTray()
 
+    /// The top line, which makes room for the camera in the notch: the title sits to its left and
+    /// the buttons to its right, as Clove's tabs do.
+    struct Chrome: Equatable {
+        var top: CGFloat = 0
+        var bar: CGFloat
+        /// The camera's width, or none where there isn't one.
+        var gap: CGFloat = 0
+
+        static let popover = Chrome(top: 8, bar: 30)
+
+        init(top: CGFloat = 0, bar: CGFloat, gap: CGFloat = 0) {
+            self.top = top
+            self.bar = bar
+            self.gap = gap
+        }
+
+        init(_ geometry: NotchGeometry?) {
+            guard let geometry, geometry.isHardware else {
+                self.init(top: 6, bar: 30)
+                return
+            }
+            self.init(bar: geometry.size.height, gap: geometry.size.width)
+        }
+    }
+
     private static let inset: CGFloat = 14
-    private static let cell = CGSize(width: 136, height: 86)
-    private static let gap: CGFloat = 8
-    private static let baseSize = CGSize(width: 452, height: 14 + 20 + 10 + 86 + 14)
-    /// The filter row, when there's more than one kind to filter by.
-    private static let filterRow: CGFloat = 32
-    private static var size: CGSize {
-        CGSize(width: baseSize.width, height: baseSize.height + (showsFilters ? filterRow : 0))
+    private static let gap: CGFloat = 10
+    private static let bottom: CGFloat = 10
+    /// Under the top line: captures on the left, filters on the right.
+    private static let rowHeight: CGFloat = 26
+
+    /// Two pins and a good part of a third, so it's plain the strip scrolls.
+    static func contentSize(for chrome: Chrome) -> CGSize {
+        CGSize(width: max(476, chrome.gap + 264), height: headHeight(chrome) + PinCell.size.height + bottom)
     }
 
-    /// Kinds of thing pinned right now, in a fixed order.
-    private static var kinds: [PinStore.Pin.Kind] {
-        let present = Set(PinStore.shared.pins.map(\.kind))
-        return PinStore.Pin.Kind.allCases.filter(present.contains)
-    }
+    /// Everything above the strip, and the space under it.
+    private static func headHeight(_ chrome: Chrome) -> CGFloat { chrome.top + chrome.bar + 6 + rowHeight + 10 }
 
-    private static var showsFilters: Bool { kinds.count > 1 }
-
-    /// The kind the strip shows, or nil for everything. Kept between openings.
-    private var filter: PinStore.Pin.Kind?
-
-    /// The pins the strip shows, in the tray's order.
-    private var visiblePins: [PinStore.Pin] {
-        let pins = PinStore.shared.pins
-        guard let filter, Self.kinds.contains(filter), Self.showsFilters else { return pins }
-        return pins.filter { $0.kind == filter }
-    }
-
+    private let model = PinTrayModel()
     private let popover = NSPopover()
     private var observer: Any?
     private var closedAt = Date.distantPast
 
-    private var cells: [PinCell] = []
-    private weak var content: NSView?
-    private weak var header: NSView?
-    private var isPicking = false
+    private var chrome = Chrome.popover
+    private var content: NSView?
+    private var strip: PinStripView?
+    private var scroll: SidewaysScrollView?
+    private var emptyWell: NSView?
+
     private var picked: [UUID] = []
-    private var lastClicked: Int?
+    private var lastClicked: UUID?
+
+    /// The pins the strip shows, in the tray's order.
+    private var visiblePins: [PinStore.Pin] {
+        let pins = PinStore.shared.pins
+        guard let filter = model.filter else { return pins }
+        return pins.filter { $0.kind == filter }
+    }
 
     override init() {
         super.init()
         popover.behavior = .transient
         popover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         popover.delegate = self
-        popover.contentSize = Self.size
+        // Dark in either theme, like the island: one tray, wherever it opens.
+        popover.appearance = NSAppearance(named: .darkAqua)
+        model.tray = self
     }
 
     func toggle(from button: NSView) {
@@ -66,19 +91,12 @@ final class PinTray: NSObject, NSPopoverDelegate {
         // That click was meant to close it, so it must not open it again.
         guard Date().timeIntervalSince(closedAt) > 0.25 else { return }
         let controller = NSViewController()
-        controller.view = makeContent()
-        popover.contentSize = Self.size
+        controller.view = makeContent(.popover)
+        popover.contentSize = Self.contentSize(for: .popover)
         popover.contentViewController = controller
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         observer = NotificationCenter.default.addObserver(forName: PinStore.didChange, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                let ids = Set(PinStore.shared.pins.map(\.id))
-                self.picked.removeAll { !ids.contains($0) }
-                if ids.isEmpty { self.isPicking = false }
-                self.popover.contentSize = Self.size
-                self.popover.contentViewController?.view = self.makeContent()
-            }
+            MainActor.assumeIsolated { self?.sync(animated: true) }
         }
     }
 
@@ -93,143 +111,155 @@ final class PinTray: NSObject, NSPopoverDelegate {
         }
     }
 
-    static var contentSize: CGSize { size }
-
     /// The tray for the notch island to show. `onClose` is how a used pin, or Esc, closes it.
-    func notchContent(onClose: @escaping () -> Void) -> NSView {
+    func notchContent(_ chrome: Chrome, onClose: @escaping () -> Void) -> NSView {
         if popover.isShown { popover.performClose(nil) }
         notchClose = onClose
-        isPicking = false
-        picked = []
-        lastClicked = nil
-        return makeContent()
+        return makeContent(chrome)
     }
 
-    /// The tray drawn again after the pins changed, keeping what's picked.
-    func refreshedNotchContent() -> NSView {
-        let ids = Set(PinStore.shared.pins.map(\.id))
-        picked.removeAll { !ids.contains($0) }
-        if ids.isEmpty { isPicking = false }
-        return makeContent()
-    }
-
+    /// The island has closed, or given way to a drag. What it showed stays until it's out of sight.
     func notchDidClose() {
         notchClose = nil
-        isPicking = false
-        picked = []
-        lastClicked = nil
-        cells = []
+        stopPicking()
     }
 
     func popoverDidClose(_ notification: Notification) {
         closedAt = Date()
-        isPicking = false
-        picked = []
-        lastClicked = nil
-        cells = []
+        stopPicking()
         if let observer { NotificationCenter.default.removeObserver(observer) }
         observer = nil
         popover.contentViewController = nil
+        content = nil
+        strip = nil
+        scroll = nil
+        emptyWell = nil
     }
 
     // MARK: Content
 
-    private func makeContent() -> NSView {
-        // The popover draws its own material, so the content is a plain view.
-        let content = NSView(frame: CGRect(origin: .zero, size: Self.size))
+    private func makeContent(_ chrome: Chrome) -> NSView {
+        self.chrome = chrome
+        picked = []
+        lastClicked = nil
+        model.reset()
 
-        let pins = PinStore.shared.pins
-        self.content = content
+        let size = Self.contentSize(for: chrome)
+        // The island and the popover draw the glass, so the content is a plain view.
+        let content = NSView(frame: CGRect(origin: .zero, size: size))
 
-        if pins.isEmpty {
-            let title = label(L("Pinned"), size: 13, weight: .semibold, color: .labelColor)
-            title.frame.origin = CGPoint(x: Self.inset, y: Self.size.height - Self.inset - 18)
-            content.addSubview(title)
-            content.addSubview(emptyState(in: CGRect(x: Self.inset, y: Self.inset, width: Self.size.width - Self.inset * 2, height: Self.cell.height)))
-            return content
-        }
+        let head = NSHostingView(rootView: PinTrayHead(model: model, chrome: chrome, inset: Self.inset, rowHeight: Self.rowHeight))
+        head.sizingOptions = []
+        // The camera's safe area would push the top line out from beside it.
+        head.safeAreaRegions = []
+        let headHeight = Self.headHeight(chrome)
+        head.frame = CGRect(x: 0, y: size.height - headHeight, width: size.width, height: headHeight)
+        content.addSubview(head)
 
-        installHeader(in: content)
-        if Self.showsFilters { installFilters(in: content) }
-
-        cells = []
-        let shown = visiblePins
-        let strip = PinStripView(frame: CGRect(x: 0, y: 0, width: Self.size.width, height: Self.cell.height))
-        strip.layout = PinStripView.Layout(inset: Self.inset, cell: Self.cell, gap: Self.gap, minimumWidth: Self.size.width)
-        for (index, pin) in shown.enumerated() {
-            let cell = PinCell(pin: pin, frame: CGRect(origin: .zero, size: Self.cell))
-            cell.onClick = { [weak self] flags in self?.clicked(index, flags: flags) }
-            cell.onEdit = { [weak self, pin] in
-                self?.close()
-                PinStore.shared.open(pin)
-            }
-            cell.dragPins = { [weak self, pin] in self?.dragged(from: pin) ?? [pin] }
-            cell.onDragEnded = { [weak self] reordered in if !reordered { self?.close() } }
-            cell.onNudge = { [weak self, pin] step in self?.nudge(pin, by: step) }
-            cell.isSelected = picked.contains(pin.id)
-            strip.addSubview(cell)
-            cells.append(cell)
-        }
-        strip.cells = cells
+        let strip = PinStripView(frame: CGRect(x: 0, y: 0, width: size.width, height: PinCell.size.height))
+        strip.layout = PinStripView.Layout(inset: Self.inset, cell: PinCell.size, gap: Self.gap, minimumWidth: size.width)
         strip.onReorder = { [weak self] ids, index in self?.reorder(ids, to: index) }
-        strip.arrange(animated: false)
-        let scroll = SidewaysScrollView(frame: CGRect(x: 0, y: Self.inset, width: Self.size.width, height: Self.cell.height))
+        let scroll = SidewaysScrollView(frame: CGRect(x: 0, y: Self.bottom, width: size.width, height: PinCell.size.height))
         scroll.documentView = strip
         scroll.drawsBackground = false
         scroll.hasHorizontalScroller = false
         scroll.hasVerticalScroller = false
         scroll.horizontalScrollElasticity = .allowed
         scroll.verticalScrollElasticity = .none
+        scroll.automaticallyAdjustsContentInsets = false
         content.addSubview(scroll)
-        scroll.updateFades()
+
+        let empty = NSHostingView(rootView: PinTrayEmpty())
+        empty.sizingOptions = []
+        empty.safeAreaRegions = []
+        empty.frame = CGRect(x: Self.inset, y: Self.bottom + 4, width: size.width - Self.inset * 2, height: PinCell.size.height - 4)
+        content.addSubview(empty)
+
+        self.content = content
+        self.strip = strip
+        self.scroll = scroll
+        emptyWell = empty
+        sync(animated: false)
         return content
+    }
+
+    /// Brings the tray in step with the pins in place: what left shrinks away and the rest close
+    /// up, what arrived comes in, and the strip stays scrolled where it was.
+    func sync(animated: Bool) {
+        guard let strip, let scroll else { return }
+        let pins = PinStore.shared.pins
+        let ids = Set(pins.map(\.id))
+        picked.removeAll { !ids.contains($0) }
+        if pins.isEmpty { model.isPicking = false }
+        model.update(pins)
+        model.pickedCount = picked.count
+
+        let shown = visiblePins
+        let existing = Dictionary(strip.cells.map { ($0.pin.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let kept = Set(shown.map(\.id))
+        for cell in strip.cells where !kept.contains(cell.pin.id) { strip.discard(cell, animated: animated) }
+        strip.cells = shown.map { pin in
+            if let cell = existing[pin.id] {
+                cell.refreshPicture()
+                return cell
+            }
+            return makeCell(pin)
+        }
+        refreshPicking()
+        strip.arrange(animated: animated)
+        scroll.updateFades()
+        scroll.isHidden = pins.isEmpty
+        emptyWell?.isHidden = !pins.isEmpty
+    }
+
+    private func makeCell(_ pin: PinStore.Pin) -> PinCell {
+        let cell = PinCell(pin: pin)
+        cell.onClick = { [weak self] flags in self?.clicked(pin, flags: flags) }
+        cell.onAction = { [weak self] action in self?.perform(action, on: pin) }
+        cell.dragPins = { [weak self] in self?.dragged(from: pin) ?? [pin] }
+        cell.onDragEnded = { [weak self] reordered in if !reordered { self?.close() } }
+        cell.onNudge = { [weak self] step in self?.nudge(pin, by: step) }
+        return cell
+    }
+
+    /// What a pin's buttons do. Copying leaves the tray open for more; the rest take you somewhere
+    /// else, so it closes.
+    private func perform(_ action: PreviewAction, on pin: PinStore.Pin) {
+        let store = PinStore.shared
+        switch action {
+        case .copy:
+            store.copy(pin)
+        case .annotate, .open:
+            close()
+            store.open(pin)
+        case .reveal:
+            close()
+            NSWorkspace.shared.activateFileViewerSelecting([store.url(for: pin)])
+        case .float:
+            close()
+            store.loadCapture(pin) { capture in if let capture { FloatingShots.shared.float(capture) } }
+        case .save:
+            close()
+            store.loadCapture(pin) { capture in
+                guard let capture else { return }
+                DispatchQueue.global(qos: .userInitiated).async {
+                    guard let file = capture.fileData() else { return }
+                    DispatchQueue.main.async { Output.save(file, relativeTo: nil) { _ in } }
+                }
+            }
+        case .pin:
+            break
+        }
     }
 
     // MARK: Filters
 
-    /// All, then one segment per kind that's pinned, each with how many.
-    private func installFilters(in content: NSView) {
-        let kinds = Self.kinds
-        let pins = PinStore.shared.pins
-        let control = NSSegmentedControl()
-        control.segmentCount = kinds.count + 1
-        control.trackingMode = .selectOne
-        control.controlSize = .small
-        control.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
-        control.setLabel(String(format: L("All %d"), pins.count), forSegment: 0)
-        control.setToolTip(L("Every pin"), forSegment: 0)
-        for (offset, kind) in kinds.enumerated() {
-            let segment = offset + 1
-            control.setImage(NSImage(systemSymbolName: kind.symbol, accessibilityDescription: kind.title), forSegment: segment)
-            control.setLabel("\(pins.filter { $0.kind == kind }.count)", forSegment: segment)
-            control.setToolTip(kind.title, forSegment: segment)
-            control.setImageScaling(.scaleProportionallyDown, forSegment: segment)
-        }
-        let selected = filter.flatMap { kinds.firstIndex(of: $0) }.map { $0 + 1 } ?? 0
-        control.selectedSegment = selected
-        control.target = self
-        control.action = #selector(filterChanged(_:))
-        control.setAccessibilityLabel(L("Show"))
-        control.sizeToFit()
-        control.frame.origin = CGPoint(x: Self.inset, y: Self.inset + Self.cell.height + 8)
-        content.addSubview(control)
-    }
-
-    @objc private func filterChanged(_ sender: NSSegmentedControl) {
-        let kinds = Self.kinds
-        filter = sender.selectedSegment > 0 && kinds.indices.contains(sender.selectedSegment - 1) ? kinds[sender.selectedSegment - 1] : nil
-        // What's picked stays picked, even while filtered out of sight.
+    /// What's picked stays picked, even while filtered out of sight.
+    fileprivate func show(_ kind: PinStore.Pin.Kind?) {
+        model.filter = kind
         lastClicked = nil
-        redraw()
-    }
-
-    /// The tray drawn again in place, in the popover or the notch.
-    private func redraw() {
-        if popover.isShown {
-            popover.contentViewController?.view = makeContent()
-        } else if notchClose != nil {
-            NotificationCenter.default.post(name: PinStore.didChange, object: nil)
-        }
+        scroll?.contentView.setBoundsOrigin(.zero)
+        sync(animated: true)
     }
 
     // MARK: Order
@@ -248,6 +278,8 @@ final class PinTray: NSObject, NSPopoverDelegate {
             target = nil
         }
         PinStore.shared.move(ids, before: target)
+        // Dropped back where it was, nothing changed and nobody was told: close the gap it left.
+        sync(animated: true)
     }
 
     private func nudge(_ pin: PinStore.Pin, by step: Int) {
@@ -259,67 +291,10 @@ final class PinTray: NSObject, NSPopoverDelegate {
         reorder([pin.id], to: destination)
     }
 
-    // MARK: Header
-
-    /// L("Pinned, 3 of 15") with Select and Clear, or, while picking, how many are picked and what
-    /// to do with them.
-    private func installHeader(in content: NSView) {
-        header?.removeFromSuperview()
-        let bar = NSView(frame: CGRect(x: Self.inset, y: Self.size.height - Self.inset - 22, width: Self.size.width - Self.inset * 2, height: 24))
-        let pins = PinStore.shared.pins
-
-        let title: NSTextField
-        if isPicking {
-            title = label(picked.isEmpty ? L("Pick pins") : picked.count == 1 ? L("1 picked") : "\(picked.count) picked",
-                          size: 13, weight: .semibold, color: .labelColor)
-            title.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
-            title.sizeToFit()
-        } else {
-            title = label(L("Pinned"), size: 13, weight: .semibold, color: .labelColor)
-        }
-        title.frame.origin = CGPoint(x: 0, y: 2)
-        bar.addSubview(title)
-
-        if !isPicking {
-            let count = label("\(pins.count) of \(PinStore.limit)", size: 12, weight: .regular, color: .secondaryLabelColor)
-            count.sizeToFit()
-            count.frame.origin = CGPoint(x: title.frame.maxX + 6, y: 3)
-            bar.addSubview(count)
-        }
-
-        let actions: [(String, Selector, String, Bool)] = isPicking
-            ? [(L("Copy"), #selector(copyPicked), L("Copy the picked pins"), !picked.isEmpty),
-               (L("Unpin"), #selector(unpinPicked), L("Unpin the picked pins"), !picked.isEmpty),
-               (L("Done"), #selector(stopPicking), L("Stop picking"), true)]
-            : [(L("Select"), #selector(startPicking), L("Pick several pins, or ⌘-click them"), true),
-               (L("Clear"), #selector(clearAll), L("Remove every pin"), true)]
-        var x = bar.bounds.width
-        for (title, action, help, enabled) in actions.reversed() {
-            let button = NSButton(title: title, target: self, action: action)
-            button.isBordered = false
-            button.font = .systemFont(ofSize: 12, weight: title == L("Done") || title == L("Copy") ? .semibold : .medium)
-            button.contentTintColor = title == L("Done") || (title == L("Copy") && enabled) ? .controlAccentColor : .secondaryLabelColor
-            button.isEnabled = enabled
-            button.toolTip = help
-            button.sizeToFit()
-            // Text buttons get a target wider and taller than their words.
-            button.frame.size = CGSize(width: button.frame.width + 12, height: 24)
-            x -= button.frame.width
-            button.frame.origin = CGPoint(x: x + 6, y: (bar.bounds.height - button.frame.height) / 2)
-            x -= 2
-            bar.addSubview(button)
-        }
-        content.addSubview(bar)
-        header = bar
-    }
-
     // MARK: Picking
 
-    private func clicked(_ index: Int, flags: NSEvent.ModifierFlags) {
-        let pins = visiblePins
-        guard pins.indices.contains(index) else { return }
-        let pin = pins[index]
-        if !isPicking && !flags.contains(.command) && !flags.contains(.shift) {
+    private func clicked(_ pin: PinStore.Pin, flags: NSEvent.ModifierFlags) {
+        if !model.isPicking && !flags.contains(.command) && !flags.contains(.shift) {
             close()
             if flags.contains(.option) {
                 PinStore.shared.open(pin)
@@ -329,21 +304,22 @@ final class PinTray: NSObject, NSPopoverDelegate {
             }
             return
         }
-        isPicking = true
-        if flags.contains(.shift), let last = lastClicked, pins.indices.contains(last) {
+        model.isPicking = true
+        let shown = visiblePins.map(\.id)
+        if flags.contains(.shift), let last = lastClicked.flatMap(shown.firstIndex(of:)), let index = shown.firstIndex(of: pin.id) {
             // A range adds to what's picked, the way Finder does.
-            for i in min(last, index) ... max(last, index) where !picked.contains(pins[i].id) { picked.append(pins[i].id) }
+            for id in shown[min(last, index) ... max(last, index)] where !picked.contains(id) { picked.append(id) }
         } else if let position = picked.firstIndex(of: pin.id) {
             picked.remove(at: position)
         } else {
             picked.append(pin.id)
         }
-        lastClicked = index
+        lastClicked = pin.id
         refreshPicking()
     }
 
     private func dragged(from pin: PinStore.Pin) -> [PinStore.Pin] {
-        guard isPicking, picked.contains(pin.id) else { return [pin] }
+        guard model.isPicking, picked.contains(pin.id) else { return [pin] }
         return pickedPins
     }
 
@@ -354,23 +330,26 @@ final class PinTray: NSObject, NSPopoverDelegate {
     }
 
     private func refreshPicking() {
-        for cell in cells { cell.isSelected = picked.contains(cell.pin.id) }
-        if let content { installHeader(in: content) }
+        model.pickedCount = picked.count
+        for cell in strip?.cells ?? [] {
+            cell.isPicking = model.isPicking
+            cell.isSelected = picked.contains(cell.pin.id)
+        }
     }
 
-    @objc private func startPicking() {
-        isPicking = true
+    fileprivate func startPicking() {
+        model.isPicking = true
         refreshPicking()
     }
 
-    @objc private func stopPicking() {
-        isPicking = false
+    fileprivate func stopPicking() {
+        model.isPicking = false
         picked = []
         lastClicked = nil
         refreshPicking()
     }
 
-    @objc private func copyPicked() {
+    fileprivate func copyPicked() {
         let pins = pickedPins
         guard !pins.isEmpty else { return }
         PinStore.shared.copy(pins)
@@ -378,10 +357,9 @@ final class PinTray: NSObject, NSPopoverDelegate {
         HUD.show(PinTray.copiedMessage(pins))
     }
 
-    @objc private func unpinPicked() {
+    fileprivate func unpinPicked() {
         let pins = pickedPins
-        isPicking = false
-        picked = []
+        stopPicking()
         PinStore.shared.remove(pins)
     }
 
@@ -394,56 +372,253 @@ final class PinTray: NSObject, NSPopoverDelegate {
         return String(format: format, pins.count)
     }
 
-    private func emptyState(in frame: CGRect) -> NSView {
-        let box = NSView(frame: frame)
-        box.wantsLayer = true
-        box.layer?.cornerRadius = 12
-        box.layer?.cornerCurve = .continuous
-        box.layer?.borderWidth = 1
-        box.layer?.borderColor = NSColor.labelColor.withAlphaComponent(0.12).cgColor
-
-        let headline = label(L("Nothing pinned yet"), size: 13, weight: .medium, color: .labelColor)
-        let detail = label(
-            NotchGeometry.hasHardwareNotch ? L("Drag a preview or any file to the notch.") : L("Drag a preview or any file to the top of the screen."),
-            size: 12, weight: .regular, color: .secondaryLabelColor
-        )
-        let text = NSStackView(views: [headline, detail])
-        text.orientation = .vertical
-        text.alignment = .leading
-        text.spacing = 3
-        let capture = NSButton(title: L("Capture Area"), target: self, action: #selector(captureArea))
-        capture.bezelStyle = .push
-        capture.keyEquivalent = "\r"
-        for view in [text, capture] {
-            view.translatesAutoresizingMaskIntoConstraints = false
-            box.addSubview(view)
-        }
-        // Both sides centre on the box's middle, so the text never sinks onto the border.
-        NSLayoutConstraint.activate([
-            text.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 16),
-            text.centerYAnchor.constraint(equalTo: box.centerYAnchor),
-            capture.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -16),
-            capture.centerYAnchor.constraint(equalTo: box.centerYAnchor),
-            text.trailingAnchor.constraint(lessThanOrEqualTo: capture.leadingAnchor, constant: -12),
-        ])
-        return box
-    }
-
-    private func label(_ text: String, size: CGFloat, weight: NSFont.Weight, color: NSColor) -> NSTextField {
-        let field = NSTextField(labelWithString: text)
-        field.font = .systemFont(ofSize: size, weight: weight)
-        field.textColor = color
-        field.sizeToFit()
-        return field
-    }
-
-    @objc private func clearAll() { PinStore.shared.removeAll() }
-
-    @objc private func captureArea() {
+    /// The tray closes first, so the selection isn't drawn under it.
+    fileprivate func capture(_ action: HotAction) {
         close()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { HotAction.area.perform() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { action.perform() }
+    }
+
+    /// The cells on show, for the development harness.
+    var cellsForTesting: [PinCell] { strip?.cells ?? [] }
+    func startPickingForTesting(_ count: Int) {
+        startPicking()
+        visiblePins.prefix(count).forEach { clicked($0, flags: []) }
     }
 }
+
+// MARK: - The top of the tray
+
+@MainActor
+final class PinTrayModel: ObservableObject {
+    struct KindCount: Identifiable, Equatable {
+        let kind: PinStore.Pin.Kind
+        let count: Int
+        var id: PinStore.Pin.Kind { kind }
+    }
+
+    @Published var count = 0
+    /// Kinds of thing pinned right now, in a fixed order.
+    @Published var kinds: [KindCount] = []
+    /// The kind the strip shows, or nil for everything. Kept between openings.
+    @Published var filter: PinStore.Pin.Kind?
+    @Published var isPicking = false
+    @Published var pickedCount = 0
+    /// Clear was clicked once, and asks before it removes everything.
+    @Published var asksToClear = false
+    fileprivate weak var tray: PinTray?
+
+    fileprivate func reset() {
+        isPicking = false
+        pickedCount = 0
+        asksToClear = false
+    }
+
+    func update(_ pins: [PinStore.Pin]) {
+        let counted = PinStore.Pin.Kind.allCases.compactMap { kind in
+            let count = pins.filter { $0.kind == kind }.count
+            return count > 0 ? KindCount(kind: kind, count: count) : nil
+        }
+        if count != pins.count { count = pins.count }
+        if kinds != counted { kinds = counted }
+        // With one kind left there's nothing to narrow down to.
+        if let filter, counted.count < 2 || !counted.contains(where: { $0.kind == filter }) { self.filter = nil }
+    }
+}
+
+/// What's pinned and what to do with it, either side of the camera; under that, captures and filters.
+private struct PinTrayHead: View {
+    @ObservedObject var model: PinTrayModel
+    let chrome: PinTray.Chrome
+    let inset: CGFloat
+    let rowHeight: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 0) {
+                title.frame(maxWidth: .infinity, alignment: .leading)
+                Color.clear.frame(width: chrome.gap, height: 1)
+                actions.frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .padding(.leading, 2)
+            .frame(height: chrome.bar)
+            .animation(.snappy(duration: 0.2), value: model.isPicking)
+            .animation(.snappy(duration: 0.2), value: model.asksToClear)
+
+            ViewThatFits(in: .horizontal) {
+                row(titled: true)
+                row(titled: false)
+            }
+            .frame(height: rowHeight)
+        }
+        .padding(.top, chrome.top)
+        // Everything that has an edge lines up with the pins below.
+        .padding(.horizontal, inset)
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    // MARK: The top line
+
+    private var title: some View {
+        HStack(spacing: 6) {
+            Text(!model.isPicking ? L("Pinned") : model.pickedCount == 0 ? L("Pick pins") : String(format: L("%d picked"), model.pickedCount))
+                .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                .contentTransition(.numericText(value: Double(model.pickedCount)))
+            if !model.isPicking, model.count > 0 {
+                Text(verbatim: "\(model.count)/\(PinStore.limit)")
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .contentTransition(.numericText(value: Double(model.count)))
+                    .accessibilityLabel(String(format: L("%d of %d pins"), model.count, PinStore.limit))
+                    .help(model.count >= PinStore.limit ? L("The oldest pin makes room") : "")
+            }
+        }
+        .lineLimit(1)
+        .minimumScaleFactor(0.8)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: model.count)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: model.pickedCount)
+    }
+
+    @ViewBuilder
+    private var actions: some View {
+        HStack(spacing: 2) {
+            if model.isPicking {
+                button("doc.on.doc", L("Copy the picked pins")) { model.tray?.copyPicked() }
+                    .disabled(model.pickedCount == 0)
+                button("pin.slash", L("Unpin the picked pins")) { model.tray?.unpinPicked() }
+                    .disabled(model.pickedCount == 0)
+                Button { model.tray?.stopPicking() } label: { pillLabel(L("Done")) }
+                    .buttonStyle(QuietButtonStyle(rest: 0.12))
+                    .help(L("Stop picking"))
+                    .padding(.leading, 4)
+            } else if model.asksToClear {
+                Button {
+                    model.asksToClear = false
+                    PinStore.shared.removeAll()
+                } label: {
+                    pillLabel(L("Unpin all")).foregroundStyle(Color(nsColor: NSColor(hex: 0xFF8A8D)))
+                }
+                .buttonStyle(QuietButtonStyle(rest: 0.1))
+                button("xmark", L("Keep them")) { model.asksToClear = false }
+            } else if model.count > 0 {
+                button("checkmark.circle", L("Pick several pins, or ⌘-click them")) { model.tray?.startPicking() }
+                button("trash", L("Remove every pin")) { model.asksToClear = true }
+            }
+        }
+        .transition(.opacity)
+        // Asked and left alone, it stops asking.
+        .task(id: model.asksToClear) {
+            guard model.asksToClear else { return }
+            try? await Task.sleep(for: .seconds(4))
+            if !Task.isCancelled { model.asksToClear = false }
+        }
+    }
+
+    private func button(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            EvenIcon(symbol, size: symbol == Icon.close.rawValue ? 9.5 : 13.5)
+                .foregroundStyle(.secondary)
+                .frame(width: 26, height: 26)
+        }
+        .buttonStyle(QuietButtonStyle(shape: AnyShape(Circle())))
+        .help(label)
+        .accessibilityLabel(label)
+    }
+
+    private func pillLabel(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 11.5, weight: .semibold))
+            .lineLimit(1)
+            .padding(.horizontal, 10)
+            .frame(height: 24)
+    }
+
+    // MARK: Captures and filters
+
+    private func row(titled: Bool) -> some View {
+        HStack(spacing: 5) {
+            capture(.area, L("Area"), "viewfinder", titled)
+            capture(.window, L("Window"), "macwindow", titled)
+            capture(.text, L("Text"), "text.viewfinder", titled)
+            Spacer(minLength: 8)
+            if model.kinds.count > 1 { filters }
+        }
+    }
+
+    private func capture(_ action: HotAction, _ title: String, _ symbol: String, _ titled: Bool) -> some View {
+        Button { model.tray?.capture(action) } label: {
+            HStack(spacing: 5) {
+                EvenIcon(symbol, size: 11, weight: .semibold)
+                if titled { Text(title).font(.system(size: 11.5, weight: .semibold)).fixedSize() }
+            }
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 10)
+            .frame(height: 24)
+        }
+        .buttonStyle(QuietButtonStyle(rest: 0.07))
+        .help(action.title)
+        .accessibilityLabel(action.title)
+    }
+
+    /// All, then one for each kind that's pinned, with how many.
+    private var filters: some View {
+        HStack(spacing: 1) {
+            filter(nil) { Text(L("All")) }
+                .help(L("Every pin"))
+            ForEach(model.kinds) { item in
+                filter(item.kind) {
+                    HStack(spacing: 3) {
+                        EvenIcon(item.kind.symbol, size: 11, weight: .semibold)
+                        Text(verbatim: "\(item.count)").monospacedDigit()
+                    }
+                }
+                .help(item.kind.title)
+                .accessibilityLabel("\(item.kind.title), \(item.count)")
+            }
+        }
+        .padding(2)
+        .background(Color.primary.opacity(0.06), in: .capsule)
+        .fixedSize()
+    }
+
+    private func filter(_ kind: PinStore.Pin.Kind?, @ViewBuilder label: () -> some View) -> some View {
+        let isOn = model.filter == kind
+        return Button { model.tray?.show(kind) } label: {
+            label()
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(isOn ? .primary : .secondary)
+                .padding(.horizontal, 8)
+                .frame(height: 20)
+        }
+        .buttonStyle(QuietButtonStyle(rest: isOn ? 0.14 : 0))
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+}
+
+/// Nothing pinned yet: where things go, and how they get there.
+private struct PinTrayEmpty: View {
+    var body: some View {
+        VStack(spacing: 7) {
+            EvenIcon(.pin, size: 17)
+                .foregroundStyle(.tertiary)
+                .rotationEffect(.degrees(-18))
+            Text(L("Nothing pinned yet"))
+                .font(.system(size: 13, weight: .semibold))
+            Text(NotchGeometry.hasHardwareNotch ? L("Drag a preview or any file to the notch.") : L("Drag a preview or any file to the top of the screen."))
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
+            RoundedRectangle(cornerRadius: Metrics.chipRadius, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.14), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+// MARK: - The strip
 
 /// A horizontal strip that a plain mouse wheel scrolls too, with edges that fade where more
 /// pins are hidden.
@@ -504,12 +679,12 @@ private final class SidewaysScrollView: NSScrollView {
 
 /// The row of pins. It lays the cells out, and takes pins dragged back into it: the others slide
 /// apart to show where they'll land, like icons in the Dock, and letting go there reorders them.
-private final class PinStripView: NSView {
+final class PinStripView: NSView {
     struct Layout {
         var inset: CGFloat = 14
-        var cell = CGSize(width: 136, height: 86)
-        var gap: CGFloat = 8
-        var minimumWidth: CGFloat = 452
+        var cell = CGSize.zero
+        var gap: CGFloat = 10
+        var minimumWidth: CGFloat = 476
     }
 
     var layout = Layout()
@@ -528,36 +703,81 @@ private final class PinStripView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    /// Places every cell, leaving room at the drop position while a drag is over the strip.
+    /// Places every cell, leaving room at the drop position while a drag is over the strip. A cell
+    /// new to the strip fades in where it belongs, instead of sliding over from the corner.
     func arrange(animated: Bool) {
         let staying = cells.filter { !dragged.contains($0.pin.id) }
         let slots = gapIndex == nil ? cells.count : staying.count + 1
         let width = layout.inset * 2 + CGFloat(slots) * layout.cell.width + CGFloat(max(slots - 1, 0)) * layout.gap
         setFrameSize(CGSize(width: max(width, layout.minimumWidth), height: layout.cell.height))
+        if let clip = enclosingScrollView?.contentView {
+            let furthest = max(frame.width - clip.bounds.width, 0)
+            if clip.bounds.minX > furthest { clip.setBoundsOrigin(CGPoint(x: furthest, y: clip.bounds.minY)) }
+        }
 
         let step = layout.cell.width + layout.gap
-        func place() {
-            if let gapIndex {
-                for (index, cell) in staying.enumerated() {
-                    let slot = index >= gapIndex ? index + 1 : index
-                    cell.animator().frame.origin = CGPoint(x: layout.inset + CGFloat(slot) * step, y: 0)
-                }
-            } else {
-                for (index, cell) in cells.enumerated() {
-                    cell.animator().frame.origin = CGPoint(x: layout.inset + CGFloat(index) * step, y: 0)
-                }
-            }
+        let placed = gapIndex == nil ? cells : staying
+        func origin(_ index: Int) -> CGPoint {
+            let slot = gapIndex.map { index >= $0 ? index + 1 : index } ?? index
+            return CGPoint(x: layout.inset + CGFloat(slot) * step, y: 0)
+        }
+        for (index, cell) in placed.enumerated() where cell.superview == nil {
+            cell.setFrameOrigin(origin(index))
+            cell.alphaValue = 0
+            addSubview(cell)
+        }
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = animated && !reduceMotion ? 0.26 : 0
+            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.25, 1)
+            context.allowsImplicitAnimation = true
+            for (index, cell) in placed.enumerated() { cell.animator().setFrameOrigin(origin(index)) }
             for cell in cells {
                 cell.animator().alphaValue = gapIndex != nil && dragged.contains(cell.pin.id) ? 0 : 1
             }
         }
-        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
+    /// Brings a pin that's half out of sight all the way in once it's pointed at, so its buttons are
+    /// in reach. It moves by less than its hidden part, so the pointer stays on it.
+    func reveal(_ cell: PinCell) {
+        guard gapIndex == nil, NSEvent.pressedMouseButtons == 0, let scroll = enclosingScrollView else { return }
+        let clip = scroll.contentView
+        var x = clip.bounds.minX
+        if cell.frame.maxX + layout.inset > clip.bounds.maxX { x = cell.frame.maxX + layout.inset - clip.bounds.width }
+        if cell.frame.minX - layout.inset < x { x = cell.frame.minX - layout.inset }
+        x = min(max(x, 0), max(frame.width - clip.bounds.width, 0))
+        guard abs(x - clip.bounds.minX) > 1 else { return }
         NSAnimationContext.runAnimationGroup { context in
-            context.duration = animated && !reduceMotion ? 0.2 : 0
+            context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.28
             context.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.25, 1)
-            context.allowsImplicitAnimation = true
-            place()
+            clip.animator().setBoundsOrigin(CGPoint(x: x, y: clip.bounds.minY))
         }
+        scroll.reflectScrolledClipView(clip)
+    }
+
+    /// An unpinned cell shrinks away where it was while the others close over it.
+    func discard(_ cell: PinCell, animated: Bool) {
+        cells.removeAll { $0 === cell }
+        guard animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, let layer = cell.layer else {
+            cell.removeFromSuperview()
+            return
+        }
+        // Scaled about its middle, whatever corner AppKit anchors the layer to.
+        let middle = CGPoint(x: cell.bounds.width * (0.5 - layer.anchorPoint.x), y: cell.bounds.height * (0.5 - layer.anchorPoint.y))
+        var small = CATransform3DMakeTranslation(middle.x * 0.3, middle.y * 0.3, 0)
+        small = CATransform3DScale(small, 0.7, 0.7, 1)
+        let shrink = CABasicAnimation(keyPath: "transform")
+        shrink.toValue = NSValue(caTransform3D: small)
+        shrink.duration = 0.18
+        shrink.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        shrink.fillMode = .forwards
+        shrink.isRemovedOnCompletion = false
+        layer.add(shrink, forKey: "leave")
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = 0.16
+            cell.animator().alphaValue = 0
+        }, completionHandler: { MainActor.assumeIsolated { cell.removeFromSuperview() } })
     }
 
     private func ids(in info: NSDraggingInfo) -> [UUID] {

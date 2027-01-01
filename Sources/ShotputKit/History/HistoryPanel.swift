@@ -554,7 +554,7 @@ struct HistoryStripView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .glassEffect(.regular, in: .rect(cornerRadius: 22, style: .continuous))
+        .liquidGlass(radius: 22)
         .padding(10)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(L("Capture history"))
@@ -570,7 +570,7 @@ struct HistoryStripView: View {
                 .accessibilityHidden(true)
             Text(model.query.isEmpty ? L("Type to search captures") : model.query)
                 .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(model.query.isEmpty ? .tertiary : .primary)
+                .foregroundStyle(model.query.isEmpty ? .secondary : .primary)
                 .lineLimit(1)
                 .accessibilityLabel(L("Search captures"))
                 .accessibilityValue(model.query)
@@ -592,7 +592,7 @@ struct HistoryStripView: View {
             Spacer()
         }
         .font(.system(size: 11))
-        .foregroundStyle(.tertiary)
+        .foregroundStyle(.secondary)
         .padding(.horizontal, 6)
         .accessibilityHidden(true)
     }
@@ -681,7 +681,7 @@ private struct HistoryItemView: View {
                 .lineLimit(1)
             Text(String(format: L("%d × %d px"), record.pixelWidth, record.pixelHeight))
                 .font(.system(size: 10))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
                 .monospacedDigit()
         }
         .frame(width: Self.thumb.width)

@@ -195,22 +195,25 @@ Pinned files are copied into Shotput's container (an instant clone on APFS), so 
 if the original moves. Dropping the same file again moves it to the front.
 
 The notch wears your pins like a badge: ears either side of it, Shotput's icon on the left and a
-pin with how many on the right, which pops as each one arrives. Hover the ears to peek at the
-tray and click to open it, right there in the notch; Esc or a click anywhere else closes it. The
-menu bar icon opens the same tray, and a click on the bare notch does too. With Clove running, the
+pin with how many on the right, which pops as each one arrives. Rest the pointer on the
+notch to peek at the tray, which closes as you move away, or click to open it and keep it there;
+Esc, a click on the notch, or a click anywhere else closes it. The bare notch works the same way,
+and the menu bar icon opens the same tray. Settings → Pins → Open on hover leaves it to clicks. With Clove running, the
 notch itself is Clove's to open, so only the ears answer: click them and Clove steps aside while
 the tray opens. While Clove wears ears of its own, the pins step out into a small bubble beside
 them, the way iOS shows a second live activity. In menu bar mode the tray drops out under the icon
 instead, and the menu bar icon stays on while pins live there. The tray holds the last 15 pins in a strip that scrolls
-sideways. Click a pin to copy it, Option-click to annotate a picture or open any other file, or
+sideways. Point at one for the same buttons a preview has: annotate, copy, save, float, and unpin in
+the corner. Beside the strip's filters, Area, Window and Text start a capture. Click a pin to copy it, Option-click to annotate a picture or open any other file, or
 drag it into any app.
 
-With more than one kind of thing pinned, a row under the title filters the strip: screenshots,
+With more than one kind of thing pinned, the row under the title filters the strip: screenshots,
 images, documents, audio and video, or other files, each with how many. Drag a pin sideways
 within the tray to reorder it; the others slide apart to show where it lands, and the order is
 kept. Dragged out of the tray, it goes to another app as before.
 
-To work with several, ⌘-click them (⇧-click picks a run), or press Select. Then Copy puts them
+To work with several, ⌘-click them (⇧-click picks a run), or click the tick beside the
+notch. Then Copy puts them
 all on the clipboard as separate items, dragging one drags them all, and Unpin removes them.
 Right-click the icon for captures, Settings, Check for Updates, and Quit.
 

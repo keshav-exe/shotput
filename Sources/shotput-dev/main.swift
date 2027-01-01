@@ -8,7 +8,9 @@
 //   shotput-dev fills out.png     draws shapes in every fill
 //   shotput-dev backdrops out.png one screenshot on a range of backgrounds
 //   shotput-dev stack out.png     stacks four previews in the corner, then fans them out
+//   shotput-dev dock out.png      the controls on a preview, in each state, captured from the screen
 //   shotput-dev float out.png     floats two screenshots, checks resizing and snapping, captures them
+//   shotput-dev live out.png      scrolls a window of its own on screen and captures it scrolling
 //   shotput-dev installer out.png the installer window background, 660 by 400 at 2x
 import AppKit
 import ShotputKit
@@ -157,14 +159,22 @@ switch arguments[1] {
 case "preview": preview(to: arguments[2])
 case "icon": icon(to: arguments[2])
 case "editor": MainActor.assumeIsolated { editorHarness(to: arguments[2]) }
+case "editor-timing": MainActor.assumeIsolated { editorTiming() }
 case "overlay": MainActor.assumeIsolated { overlayHarness(to: arguments[2]) }
 case "settings": MainActor.assumeIsolated { settingsHarness(to: arguments[2]) }
 case "notch": MainActor.assumeIsolated { notchHarness(to: arguments[2]) }
 case "float": MainActor.assumeIsolated { floatHarness(to: arguments[2]) }
 case "stack": MainActor.assumeIsolated { stackHarness(to: arguments[2]) }
+case "dock": MainActor.assumeIsolated { dockHarness(to: arguments[2]) }
 case "fills": fillsHarness(to: arguments[2])
 case "backdrops": backdropsHarness(to: arguments[2])
 case "backdrop-timing": backdropTiming()
+case "capture-benchmark": captureBenchmark()
+case "scroll": MainActor.assumeIsolated { scrollHarness(to: arguments[2]) }
+case "history": MainActor.assumeIsolated { historyHarness(to: arguments[2]) }
+case "smart": MainActor.assumeIsolated { smartEditHarness(to: arguments[2]) }
+case "live": MainActor.assumeIsolated { liveHarness(to: arguments[2]) }
+case "live-page": MainActor.assumeIsolated { livePage(at: arguments[2]) }
 case "installer": installerBackground(to: arguments[2])
 case "film-capture": MainActor.assumeIsolated { filmCapture(dir: arguments[2]) }
 case "film-onboard": MainActor.assumeIsolated { filmOnboard(dir: arguments[2]) }

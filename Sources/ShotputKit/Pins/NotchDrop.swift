@@ -175,7 +175,7 @@ final class NotchDrop {
     /// Takes the drop. A window of its own, sized to the well, so the drawing canvas never
     /// catches a drag meant for the app beneath it.
     private let catcher: NSPanel
-    private var monitors: [Any] = []
+    private var dragMonitor: Any?
 
     private var poll: Timer?
     private var releaseTask: Task<Void, Never>?
@@ -212,17 +212,9 @@ final class NotchDrop {
 
     /// Listens for drags that start in other apps. A global mouse monitor needs no permission.
     func start() {
-        guard monitors.isEmpty else { return }
+        guard observers.isEmpty else { return }
         NotchApps.listen()
         CloveHost.start()
-        // Mouse-downs only: a drag is spotted by looking at the drag pasteboard a few times while
-        // the button stays down, never by hearing every one of a drag's 120 events a second.
-        if let monitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown, handler: { [weak self] _ in
-            MainActor.assumeIsolated { self?.mouseWentDown() }
-        }) {
-            monitors.append(monitor)
-        }
-        installKeyMonitor()
 
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: PinStore.didChange, object: nil, queue: .main) { [weak self] _ in
@@ -235,6 +227,7 @@ final class NotchDrop {
                 if CloveHost.isHosted { self.closeTray() }
                 self.refreshRest()
                 self.followActiveDisplay()
+                self.updateDragMonitor()
             }
         })
         for name in [NotchApps.companionDidChange, NSApplication.didChangeScreenParametersNotification] {
@@ -254,13 +247,19 @@ final class NotchDrop {
         subscriptions.append(Settings.shared.$showsPinBadge.dropFirst().receive(on: DispatchQueue.main).sink { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshRest() }
         })
-        followActiveDisplay()
         subscriptions.append(Settings.shared.$pinTarget.dropFirst().receive(on: DispatchQueue.main).sink { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.closeTray()
                 self?.refreshRest()
+                self?.followActiveDisplay()
+                self?.updateDragMonitor()
             }
         })
+        subscriptions.append(Settings.shared.$pinsDraggedFiles.dropFirst().receive(on: DispatchQueue.main).sink { [weak self] _ in
+            MainActor.assumeIsolated { self?.updateDragMonitor() }
+        })
+        followActiveDisplay()
+        updateDragMonitor()
         refreshRest()
     }
 
@@ -369,7 +368,8 @@ final class NotchDrop {
         activeTimer?.invalidate()
         activeTimer = nil
         // Hosted, Clove's island is the one on show and follows the display itself.
-        guard Settings.shared.islandPlacement == .active, NSScreen.screens.count > 1, !CloveHost.isHosted else { return }
+        guard Settings.shared.pinTarget == .notch, Settings.shared.islandPlacement == .active,
+              NSScreen.screens.count > 1, !CloveHost.isHosted else { return }
         activeObservers = [
             NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.moveToActiveDisplay() }
@@ -462,7 +462,7 @@ final class NotchDrop {
                 return nil
             }
         }) {
-            monitors.append(keys)
+            trayMonitors.append(keys)
         }
     }
 
@@ -521,6 +521,7 @@ final class NotchDrop {
 
     private func watchPointerForTray() {
         guard trayMonitors.isEmpty else { return }
+        installKeyMonitor()
         let events: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDown, .rightMouseDown]
         if let global = NSEvent.addGlobalMonitorForEvents(matching: events, handler: { [weak self] event in
             MainActor.assumeIsolated { self?.handlePointer(event, isLocal: false) }
@@ -598,6 +599,21 @@ final class NotchDrop {
     // MARK: Spotting drags in other apps
 
     private var dragCheck: Timer?
+
+    private func updateDragMonitor() {
+        guard Settings.shared.pinsDraggedFiles, !CloveHost.isHosted else {
+            if let dragMonitor { NSEvent.removeMonitor(dragMonitor) }
+            dragMonitor = nil
+            dragCheck?.invalidate()
+            dragCheck = nil
+            return
+        }
+        guard dragMonitor == nil else { return }
+        // Mouse-downs are enough. The drag pasteboard tells us when there's something to carry.
+        dragMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] _ in
+            MainActor.assumeIsolated { self?.mouseWentDown() }
+        }
+    }
 
     /// Something may be about to be dragged. While the button stays down, glance at the drag
     /// pasteboard every tenth of a second for up to a second: a drag that hasn't written it by

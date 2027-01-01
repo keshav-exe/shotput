@@ -44,6 +44,9 @@ final class Settings: ObservableObject {
         static let islandPlacement = "islandPlacement"
         static let showsPinBadge = "showsPinBadge"
         static let showsFlash = "showsFlash"
+        static let timerSeconds = "timerSeconds"
+        static let hidesDesktopIcons = "hidesDesktopIcons"
+        static let copiesPath = "copiesPath"
     }
 
     /// Where a drag goes to be pinned. The notch, unless another app already lives there.
@@ -203,6 +206,12 @@ final class Settings: ObservableObject {
     @Published var playsSound: Bool { didSet { store(playsSound, Key.playsSound) } }
     /// A brief white flash over what was captured.
     @Published var showsFlash: Bool { didSet { store(showsFlash, Key.showsFlash) } }
+    /// How long a timed capture counts.
+    @Published var timerSeconds: Int { didSet { store(timerSeconds, Key.timerSeconds) } }
+    /// Leaves the files on the desktop out of captures. They stay on the desktop itself.
+    @Published var hidesDesktopIcons: Bool { didSet { store(hidesDesktopIcons, Key.hidesDesktopIcons) } }
+    /// Puts the saved file's path on the clipboard beside the picture.
+    @Published var copiesPath: Bool { didSet { store(copiesPath, Key.copiesPath) } }
     @Published var allowsLinks: Bool { didSet { store(allowsLinks, Key.allowsLinks) } }
 
     @Published var showsMagnifier: Bool { didSet { store(showsMagnifier, Key.showsMagnifier) } }
@@ -279,6 +288,7 @@ final class Settings: ObservableObject {
         Key.pinsDraggedFiles: true,
         Key.showsPinBadge: true,
         Key.showsFlash: true,
+        Key.timerSeconds: 5,
     ]
 
     private init() {
@@ -293,6 +303,9 @@ final class Settings: ObservableObject {
         showsMenuBarIcon = defaults.bool(forKey: Key.showsMenuBarIcon)
         playsSound = defaults.bool(forKey: Key.playsSound)
         showsFlash = defaults.bool(forKey: Key.showsFlash)
+        timerSeconds = defaults.integer(forKey: Key.timerSeconds)
+        hidesDesktopIcons = defaults.bool(forKey: Key.hidesDesktopIcons)
+        copiesPath = defaults.bool(forKey: Key.copiesPath)
         allowsLinks = defaults.bool(forKey: Key.allowsLinks)
         showsMagnifier = defaults.bool(forKey: Key.showsMagnifier)
         magnifierZoom = MagnifierZoom(rawValue: defaults.string(forKey: Key.magnifierZoom) ?? "") ?? .medium
@@ -328,7 +341,9 @@ final class Settings: ObservableObject {
             }
         }
         for action in HotAction.allCases where loaded[action] == nil {
-            loaded[action] = action.defaultShortcut
+            // An action added by an update mustn't take a shortcut already given to another.
+            let wanted = action.defaultShortcut
+            loaded[action] = loaded.values.contains(wanted) ? Shortcut.none : wanted
         }
         shortcuts = loaded
         saveFolder = Self.resolveBookmark(defaults.data(forKey: Key.saveFolder))
@@ -353,6 +368,9 @@ final class Settings: ObservableObject {
         showsMenuBarIcon = true
         playsSound = false
         showsFlash = true
+        timerSeconds = 5
+        hidesDesktopIcons = false
+        copiesPath = false
         allowsLinks = true
         showsMagnifier = true
         magnifierZoom = .medium
@@ -377,6 +395,7 @@ final class Settings: ObservableObject {
         cutsInFinder = false
         islandPlacement = .builtIn
         showsPinBadge = true
+        // History's own settings stay: a shorter keep would delete older captures there and then.
     }
 
     // MARK: Save folder

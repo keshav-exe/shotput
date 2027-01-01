@@ -4,12 +4,33 @@ import AppKit
 /// menus and hover states survive, and the crop is exactly the pixels you were looking at.
 @MainActor
 final class SelectionOverlay {
-    enum Mode { case area, window }
+    enum Mode: CaseIterable {
+        case area, window, screen
+
+        var title: String {
+            switch self {
+            case .area: L("Area")
+            case .window: L("Window")
+            case .screen: L("Screen")
+            }
+        }
+
+        var icon: Icon {
+            switch self {
+            case .area: .areaDashed
+            case .window: .window
+            case .screen: .screen
+            }
+        }
+    }
 
     enum Outcome {
         /// `rect` is in the shot's screen-local, bottom-left point coordinates.
         case area(rect: CGRect, shot: DisplayShot)
         case window(WindowInfo, shot: DisplayShot)
+        case screen(DisplayShot)
+        /// The colour under the pointer, picked with C.
+        case color(Ink)
         case cancelled
     }
 
@@ -17,6 +38,10 @@ final class SelectionOverlay {
     private var panels: [NSPanel] = []
     private var views: [OverlayView] = []
     var completion: ((Outcome) -> Void)?
+    var onModeChange: ((Mode) -> Void)?
+    /// What the selection is for. Kept through a change of mode, so the label beside the pointer
+    /// says it.
+    var purpose = CaptureCoordinator.Purpose.image
 
     init(mode: Mode) { self.mode = mode }
 
@@ -72,9 +97,27 @@ final class SelectionOverlay {
 
     private var escapeMonitor: Any?
 
-    func toggleMode() {
-        mode = mode == .area ? .window : .area
+    func setMode(_ next: Mode) {
+        guard next != mode else { return }
+        mode = next
+        onModeChange?(next)
         views.forEach { $0.modeDidChange() }
+        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested, userInfo: [
+            .announcement: next.title, .priority: NSAccessibilityPriorityLevel.high.rawValue,
+        ])
+    }
+
+    /// The next mode along, or the one before, going round at the ends.
+    func cycleMode(backward: Bool = false) {
+        let all = Mode.allCases
+        let index = all.firstIndex(of: mode) ?? 0
+        setMode(all[(index + (backward ? all.count - 1 : 1)) % all.count])
+    }
+
+    /// Captures the display under the pointer from the still already on screen.
+    func finishWithScreen() {
+        guard let view = views.first(where: \.hasPointer) ?? views.first else { return }
+        finish(.screen(view.shot))
     }
 
     func finish(_ outcome: Outcome) {
@@ -102,7 +145,7 @@ final class OverlayView: NSView {
     private var loupeZoom: CGFloat = 0
 
     private unowned let overlay: SelectionOverlay
-    private let shot: DisplayShot
+    let shot: DisplayShot
     private let windows: [WindowInfo]
     private let visibleFrame: CGRect
 
@@ -121,17 +164,65 @@ final class OverlayView: NSView {
     private let pointerTag = CALayer()
     private let pointerTagText = CATextLayer()
 
+    /// The shape a selection is held to. R goes round them; kept for the next selection.
+    static var ratio = Ratio.free
+
+    enum Ratio: CaseIterable {
+        case free, square, standard, wide, tall
+
+        /// Width over height.
+        var value: CGFloat? {
+            switch self {
+            case .free: nil
+            case .square: 1
+            case .standard: 4 / 3
+            case .wide: 16 / 9
+            case .tall: 9 / 16
+            }
+        }
+
+        var title: String {
+            switch self {
+            case .free: L("Any shape")
+            case .square: "1:1"
+            case .standard: "4:3"
+            case .wide: "16:9"
+            case .tall: "9:16"
+            }
+        }
+
+        var next: Ratio {
+            let all = Self.allCases
+            return all[((all.firstIndex(of: self) ?? 0) + 1) % all.count]
+        }
+    }
+
     private var anchor: CGPoint?
     private var selection: CGRect?
     private(set) var pointer = CGPoint.zero
     private var hovered: WindowInfo?
-    private var isMovingSelection = false
+    /// Space held during a drag, which moves the selection rather than resizing it.
+    private var isMovingSelection = false {
+        didSet { if isMovingSelection != oldValue, anchor != nil { currentCursor.set() } }
+    }
+    /// Whether the pointer is on this display. The others keep their last position, which must
+    /// not light up a window there.
+    private(set) var hasPointer = false
+    /// Set from a press on the still until its release. A press that began in another mode, or on
+    /// the mode bar, captures nothing when it ends.
+    private var isPressed = false
+    private let modeBar: SelectionModeBar
+    private let showsModeBar = Settings.shared.selectionHints != .never
+    /// The colour under the crosshair, in the foot of the loupe.
+    private let colorTag = CALayer()
+    private let colorText = CATextLayer()
 
     init(overlay: SelectionOverlay, shot: DisplayShot, windows: [WindowInfo], visibleFrame: CGRect, showHint: Bool) {
         self.overlay = overlay
         self.shot = shot
         self.windows = windows
         self.visibleFrame = visibleFrame
+        modeBar = SelectionModeBar(in: visibleFrame, scale: shot.scale)
         super.init(frame: CGRect(origin: .zero, size: shot.screen.frame.size))
 
         let root = CALayer()
@@ -151,10 +242,21 @@ final class OverlayView: NSView {
 
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func resetCursorRects() { addCursorRect(bounds, cursor: currentCursor) }
+    override func resetCursorRects() {
+        guard showsModeBar else { return addCursorRect(bounds, cursor: currentCursor) }
+        // Around the mode bar rather than under it: where cursor rects overlap, neither surely wins.
+        let bar = modeBar.frame
+        addCursorRect(bar, cursor: .arrow)
+        addCursorRect(CGRect(x: 0, y: 0, width: bounds.width, height: bar.minY), cursor: currentCursor)
+        addCursorRect(CGRect(x: 0, y: bar.maxY, width: bounds.width, height: bounds.height - bar.maxY), cursor: currentCursor)
+        addCursorRect(CGRect(x: 0, y: bar.minY, width: bar.minX, height: bar.height), cursor: currentCursor)
+        addCursorRect(CGRect(x: bar.maxX, y: bar.minY, width: bounds.width - bar.maxX, height: bar.height), cursor: currentCursor)
+    }
 
-    /// A pointing hand over windows, since a window is picked with a click, and a crosshair for areas.
-    private var currentCursor: NSCursor { overlay.mode == .window ? .pointingHand : .crosshair }
+    /// A pointing hand where a click captures, and a crosshair for areas.
+    private var currentCursor: NSCursor {
+        isMovingSelection ? .closedHand : overlay.mode == .area ? .crosshair : .pointingHand
+    }
 
     // MARK: Layers
 
@@ -188,6 +290,7 @@ final class OverlayView: NSView {
         loupe.shadowOpacity = 0.35
         loupe.shadowRadius = 10
         loupe.shadowOffset = CGSize(width: 0, height: -4)
+        loupe.shadowPath = CGPath(ellipseIn: loupe.bounds, transform: nil)
         loupeClip.frame = loupe.bounds
         loupeClip.cornerRadius = size / 2
         loupeClip.masksToBounds = true
@@ -206,6 +309,17 @@ final class OverlayView: NSView {
         reticle.strokeColor = accent
         reticle.lineWidth = 1
         loupeClip.addSublayer(reticle)
+        colorTag.frame = CGRect(x: (size - 64) / 2, y: 11, width: 64, height: 17)
+        colorTag.cornerRadius = 8.5
+        colorTag.backgroundColor = NSColor(hex: 0x191917, alpha: 0.82).cgColor
+        colorText.font = NSFont.monospacedSystemFont(ofSize: 10, weight: .medium)
+        colorText.fontSize = 10
+        colorText.foregroundColor = NSColor.white.cgColor
+        colorText.alignmentMode = .center
+        colorText.contentsScale = scale
+        colorText.frame = CGRect(x: 0, y: 2, width: 64, height: 13)
+        colorTag.addSublayer(colorText)
+        loupeClip.addSublayer(colorTag)
         loupe.addSublayer(loupeClip)
         root.addSublayer(loupe)
 
@@ -237,7 +351,7 @@ final class OverlayView: NSView {
 
         if showHint {
             let text = CATextLayer()
-            let string = L("Drag to capture an area, or click a window. Esc cancels.")
+            let string = L("Drag an area, or click a window. Tab switches mode, R keeps a shape, C copies a colour, Esc cancels.")
             let font = NSFont.systemFont(ofSize: 13, weight: .medium)
             let width = ceil((string as NSString).size(withAttributes: [.font: font]).width)
             text.string = string
@@ -249,10 +363,12 @@ final class OverlayView: NSView {
             text.frame = CGRect(x: 16, y: 8, width: width, height: 18)
             hint.backgroundColor = NSColor(hex: 0x191917, alpha: 0.82).cgColor
             hint.cornerRadius = 17
-            hint.frame = CGRect(x: (bounds.width - width - 32) / 2, y: visibleFrame.minY + 32, width: width + 32, height: 34)
+            hint.frame = CGRect(x: (bounds.width - width - 32) / 2, y: visibleFrame.minY + (showsModeBar ? 80 : 32), width: width + 32, height: 34)
             hint.addSublayer(text)
             root.addSublayer(hint)
         }
+
+        root.addSublayer(modeBar.layer)
 
         setPointerChromeHidden(true)
         refresh()
@@ -274,7 +390,7 @@ final class OverlayView: NSView {
 
     /// Scrolling while selecting zooms the loupe in or out, and remembers it for next time.
     override func scrollWheel(with event: NSEvent) {
-        guard overlay.mode != .window, Settings.shared.showsMagnifier, !loupe.isHidden else { return }
+        guard overlay.mode == .area, Settings.shared.showsMagnifier, !loupe.isHidden else { return }
         // Trackpads send a stream of small deltas; take one step per gesture's worth of scroll.
         scrollAccumulator += event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * 10
         guard abs(scrollAccumulator) >= 12 else { return }
@@ -290,8 +406,8 @@ final class OverlayView: NSView {
 
     private func setPointerChromeHidden(_ hidden: Bool) {
         withoutAnimation {
-            loupe.isHidden = hidden || overlay.mode == .window || !Settings.shared.showsMagnifier
-            horizontalGuide.isHidden = hidden || overlay.mode == .window || anchor != nil
+            loupe.isHidden = hidden || overlay.mode != .area || !Settings.shared.showsMagnifier
+            horizontalGuide.isHidden = hidden || overlay.mode != .area || anchor != nil
             verticalGuide.isHidden = horizontalGuide.isHidden
         }
     }
@@ -323,6 +439,13 @@ final class OverlayView: NSView {
                 outline.shadowOpacity = 0.55
                 outline.shadowRadius = 8
                 outline.shadowOffset = .zero
+            } else if overlay.mode == .screen, hasPointer, !modeBar.contains(pointer) {
+                cutout = bounds
+                outline.strokeColor = NSColor.white.cgColor
+                // Half the line falls off the display's edge.
+                outline.lineWidth = 8
+                outline.fillColor = nil
+                outline.shadowOpacity = 0
             } else if overlay.mode == .area, let selection, selection.width > 0, selection.height > 0 {
                 cutout = selection
                 outline.strokeColor = NSColor.white.cgColor
@@ -335,22 +458,30 @@ final class OverlayView: NSView {
                 let shape = CGPath(roundedRect: cutout, cornerWidth: radius, cornerHeight: radius, transform: nil)
                 path.addPath(shape)
                 outline.path = shape
-                showBadge(for: cutout, name: overlay.mode == .window ? hovered?.ownerName : nil)
+                showBadge(for: cutout, name: overlay.mode == .window ? hovered?.ownerName : overlay.mode == .area && Self.ratio != .free ? Self.ratio.title : nil)
             } else {
                 outline.path = nil
-                badge.isHidden = true
+                // Before a drag, the badge rides the crosshair to say which shape it will keep.
+                if overlay.mode == .area, hasPointer, Self.ratio != .free {
+                    showBadge(for: CGRect(x: pointer.x - 20, y: pointer.y, width: 0, height: 0), text: Self.ratio.title)
+                } else {
+                    badge.isHidden = true
+                }
             }
             dim.path = path
             updatePointerTag()
+            // Out of the way while dragging, and only on the display being pointed at.
+            modeBar.layer.isHidden = !showsModeBar || !hasPointer || anchor != nil
+            modeBar.update(selected: overlay.mode, hovered: modeBar.mode(at: pointer))
         }
     }
 
     private func updatePointerTag() {
-        guard overlay.mode == .window, bounds.contains(pointer) else {
+        guard overlay.mode != .area, hasPointer, bounds.contains(pointer), !modeBar.contains(pointer) else {
             pointerTag.isHidden = true
             return
         }
-        let string = hovered == nil ? L("Move to a window") : L("Click to capture")
+        let string = overlay.mode == .window && hovered == nil ? L("Move to a window") : overlay.purpose.clickHint
         if pointerTagText.string as? String != string {
             let font = NSFont.systemFont(ofSize: 12, weight: .semibold)
             let width = ceil((string as NSString).size(withAttributes: [.font: font]).width) + 20
@@ -367,9 +498,9 @@ final class OverlayView: NSView {
         pointerTag.isHidden = false
     }
 
-    private func showBadge(for rect: CGRect, name: String? = nil) {
+    private func showBadge(for rect: CGRect, name: String? = nil, text: String? = nil) {
         let dimensions = "\(Int(rect.width)) × \(Int(rect.height))"
-        let string = name.map { "\($0)  \(dimensions)" } ?? dimensions
+        let string = text ?? name.map { "\($0)  \(dimensions)" } ?? dimensions
         let font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
         let textWidth = ceil((string as NSString).size(withAttributes: [.font: font]).width)
         let size = CGSize(width: textWidth + 14, height: 22)
@@ -440,15 +571,24 @@ final class OverlayView: NSView {
         anchor = nil
         selection = nil
         hovered = nil
+        isPressed = false
+        isMovingSelection = false
         window?.invalidateCursorRects(for: self)
-        currentCursor.set()
+        guard hasPointer else {
+            setPointerChromeHidden(true)
+            refresh()
+            return
+        }
         pointerMoved(to: pointer)
+        (modeBar.contains(pointer) ? NSCursor.arrow : currentCursor).set()
     }
 
     func pointerMoved(to raw: CGPoint, snapping: Bool = true) {
-        if overlay.mode == .window {
+        hasPointer = true
+        let onBar = anchor == nil && modeBar.contains(raw)
+        if overlay.mode != .area || onBar {
             pointer = raw
-            hovered = windows.first { $0.frame.contains(raw) }
+            hovered = overlay.mode == .window && !onBar ? windows.first { $0.frame.contains(raw) } : nil
             setPointerChromeHidden(true)
             refresh()
             return
@@ -472,9 +612,33 @@ final class OverlayView: NSView {
             var center = CGPoint(x: pointer.x + gap + size / 2, y: pointer.y - gap - size / 2)
             if center.x + size / 2 > bounds.maxX - 8 { center.x = pointer.x - gap - size / 2 }
             if center.y - size / 2 < bounds.minY + 8 { center.y = pointer.y + gap + size / 2 }
+            // Above the pointer rather than over the mode bar.
+            let square = CGRect(x: center.x - size / 2, y: center.y - size / 2, width: size, height: size)
+            if anchor == nil, showsModeBar, square.intersects(modeBar.frame) { center.y = pointer.y + gap + size / 2 }
             loupe.position = center
             loupeImage.anchorPoint = CGPoint(x: pointer.x / bounds.width, y: pointer.y / bounds.height)
+            if !loupe.isHidden, let ink = colorUnderPointer { colorText.string = ink.hexString }
+            modeBar.layer.isHidden = !showsModeBar || anchor != nil
+            modeBar.update(selected: overlay.mode, hovered: nil)
         }
+        if anchor == nil, Self.ratio != .free { refresh() }
+    }
+
+    /// The pixel in the middle of the loupe.
+    var colorUnderPointer: Ink? {
+        let x = min(max(Int(pointer.x * shot.scale), 0), shot.image.width - 1)
+        let y = min(max(Int((bounds.height - pointer.y) * shot.scale) - 1, 0), shot.image.height - 1)
+        guard let pixel = shot.image.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)) else { return nil }
+        var rgba = [UInt8](repeating: 0, count: 4)
+        let drawn = rgba.withUnsafeMutableBytes { bytes -> Bool in
+            guard let ctx = CGContext(
+                data: bytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+            ) else { return false }
+            ctx.draw(pixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            return true
+        }
+        return drawn ? Ink(hex: UInt(rgba[0]) << 16 | UInt(rgba[1]) << 8 | UInt(rgba[2])) : nil
     }
 
     override func mouseMoved(with event: NSEvent) {
@@ -487,24 +651,37 @@ final class OverlayView: NSView {
 
     override func mouseExited(with event: NSEvent) {
         guard anchor == nil else { return }
+        hasPointer = false
         hovered = nil
         setPointerChromeHidden(true)
         refresh()
     }
 
     override func mouseDown(with event: NSEvent) {
+        let raw = convert(event.locationInWindow, from: nil)
+        if modeBar.contains(raw) {
+            if let mode = modeBar.mode(at: raw) { overlay.setMode(mode) }
+            return
+        }
+        isPressed = true
+        pointerMoved(to: raw, snapping: !event.modifierFlags.contains(.command))
         guard overlay.mode == .area else { return }
-        pointerMoved(to: convert(event.locationInWindow, from: nil), snapping: !event.modifierFlags.contains(.command))
         anchor = pointer
         selection = CGRect(origin: pointer, size: .zero)
         withoutAnimation { hint.opacity = 0 }
         setPointerChromeHidden(false)
+        refresh()
     }
 
     override func mouseDragged(with event: NSEvent) {
+        let raw = convert(event.locationInWindow, from: nil)
+        extendSelection(to: raw, flags: event.modifierFlags, snapping: !event.modifierFlags.contains(.command))
+    }
+
+    private func extendSelection(to raw: CGPoint, flags: NSEvent.ModifierFlags, snapping: Bool) {
         guard overlay.mode == .area, let start = anchor else { return }
         let previous = pointer
-        pointerMoved(to: convert(event.locationInWindow, from: nil), snapping: !event.modifierFlags.contains(.command))
+        pointerMoved(to: raw, snapping: snapping)
 
         if isMovingSelection, let current = selection {
             // Space held: slide the whole selection, as the system screenshot tool does.
@@ -515,20 +692,30 @@ final class OverlayView: NSView {
             selection = moved
         } else {
             var end = pointer
-            if event.modifierFlags.contains(.shift) {
-                let side = max(abs(end.x - start.x), abs(end.y - start.y))
-                end = CGPoint(
-                    x: start.x + (end.x < start.x ? -side : side), y: start.y + (end.y < start.y ? -side : side)
-                ).clamped(to: bounds)
+            if let ratio = flags.contains(.shift) ? 1 : Self.ratio.value {
+                end = corner(from: start, toward: end, ratio: ratio)
             }
             selection = CGRect(from: start, to: end)
         }
         refresh()
     }
 
+    /// The opposite corner that keeps the ratio, no bigger than fits on the display.
+    private func corner(from start: CGPoint, toward end: CGPoint, ratio: CGFloat) -> CGPoint {
+        let left = end.x < start.x, down = end.y < start.y
+        let room = CGSize(width: left ? start.x : bounds.width - start.x, height: down ? start.y : bounds.height - start.y)
+        let width = min(max(abs(end.x - start.x), abs(end.y - start.y) * ratio), room.width, room.height * ratio)
+        // Whole points, so the crop has the exact shape the badge promises.
+        let whole = width.rounded(.down)
+        let size = CGSize(width: whole, height: min((whole / ratio).rounded(), room.height.rounded(.down)))
+        return CGPoint(x: start.x + (left ? -size.width : size.width), y: start.y + (down ? -size.height : size.height))
+    }
+
     override func mouseUp(with event: NSEvent) {
-        if overlay.mode == .window {
-            if let hovered { overlay.finish(.window(global(hovered), shot: shot)) }
+        guard isPressed else { return }
+        isPressed = false
+        if overlay.mode != .area {
+            captureHighlighted()
             return
         }
         defer { anchor = nil; isMovingSelection = false }
@@ -544,6 +731,15 @@ final class OverlayView: NSView {
             return
         }
         overlay.finish(.area(rect: rect, shot: shot))
+    }
+
+    /// The window or display that is lit up.
+    private func captureHighlighted() {
+        switch overlay.mode {
+        case .area: break
+        case .window: if let hovered { overlay.finish(.window(global(hovered), shot: shot)) }
+        case .screen: overlay.finish(.screen(shot))
+        }
     }
 
     override func rightMouseDown(with event: NSEvent) { overlay.cancel() }
@@ -565,11 +761,49 @@ final class OverlayView: NSView {
             if anchor != nil {
                 isMovingSelection = true
             } else {
-                overlay.toggleMode()
+                overlay.setMode(overlay.mode == .window ? .area : .window)
             }
+        case 48:
+            if anchor == nil { overlay.cycleMode(backward: event.modifierFlags.contains(.shift)) }
+        // 1, 2 and 3, in the order of the mode bar.
+        case 18, 19, 20:
+            if anchor == nil { overlay.setMode(SelectionOverlay.Mode.allCases[Int(event.keyCode) - 18]) }
+        case 36, 76:
+            captureHighlighted()
+        case 8:
+            if overlay.mode == .area, anchor == nil, let ink = colorUnderPointer { overlay.finish(.color(ink)) }
+        case 15:
+            guard overlay.mode == .area, !event.isARepeat else { return }
+            Self.ratio = Self.ratio.next
+            if anchor != nil { extendSelection(to: pointer, flags: event.modifierFlags, snapping: false) }
+            refresh()
+        case 123 ... 126:
+            nudgePointer(event)
         default:
             break
         }
+    }
+
+    /// Arrow keys move the crosshair a point at a time, ten with Shift, for an exact corner. They
+    /// work mid-drag too.
+    private func nudgePointer(_ event: NSEvent) {
+        guard overlay.mode == .area else { return }
+        let step: CGFloat = event.modifierFlags.contains(.shift) ? 10 : 1
+        var target = pointer
+        switch event.keyCode {
+        case 123: target.x -= step
+        case 124: target.x += step
+        case 125: target.y -= step
+        default: target.y += step
+        }
+        // Short of the far edges, where the pointer would belong to the next display.
+        target = target.clamped(to: bounds.insetBy(dx: 1, dy: 1))
+        if anchor == nil { pointerMoved(to: target, snapping: false) } else { extendSelection(to: target, flags: [], snapping: false) }
+        guard window?.isVisible == true, let primary = NSScreen.screens.first else { return }
+        let origin = shot.screen.frame.origin
+        CGWarpMouseCursorPosition(CGPoint(x: origin.x + pointer.x, y: primary.frame.height - origin.y - pointer.y))
+        // Without this the mouse goes dead for a quarter of a second after each step.
+        CGAssociateMouseAndMouseCursorPosition(1)
     }
 
     override func keyUp(with event: NSEvent) {

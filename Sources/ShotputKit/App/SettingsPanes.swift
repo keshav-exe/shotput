@@ -279,6 +279,9 @@ struct CapturePane: View {
                     SettingsPicker(title: L("Magnifier zoom"), subtitle: L("Scroll while selecting to change it on the spot"), symbol: "magnifyingglass", tint: Palette.Vivid.blue, options: Settings.MagnifierZoom.allCases, label: \.title, selection: $settings.magnifierZoom)
                 }
                 SettingsToggle(title: L("Snap to window edges"), subtitle: L("Hold ⌘ while selecting to place freely either way."), symbol: "rectangle.dashed", tint: Palette.Vivid.orange, isOn: $settings.snapsToEdges)
+                SettingsPicker(title: L("Timer"), subtitle: L("For Capture area after a timer"), symbol: "timer", tint: Palette.Vivid.orange, options: CaptureTimer.lengths.map(TimerLength.init), label: \.title, selection: Binding(
+                    get: { TimerLength(seconds: settings.timerSeconds) }, set: { settings.timerSeconds = $0.seconds }
+                ))
                 SettingsPicker(title: L("Show the hint"), symbol: "text.bubble", tint: Palette.Vivid.gray, options: Settings.Hints.allCases, label: \.title, selection: $settings.selectionHints)
             }
 
@@ -314,12 +317,21 @@ struct CapturePane: View {
                 }
             }
 
+            HistorySection()
+
             Section(L("In Captures")) {
                 SettingsToggle(title: L("Include the pointer in screen captures"), symbol: "cursorarrow", tint: Palette.Vivid.gray, isOn: $settings.showsPointer)
+                SettingsToggle(title: L("Leave out desktop icons"), subtitle: L("The wallpaper shows clean. Your desktop itself doesn’t change."), symbol: "menubar.dock.rectangle", tint: Palette.Vivid.green, isOn: $settings.hidesDesktopIcons)
                 SettingsToggle(title: L("Include Shotput’s own windows"), subtitle: L("Settings, the editor, and the guide. Previews, the notch, and the selection are always left out."), symbol: "macwindow", tint: Palette.Vivid.violet, isOn: $settings.capturesOwnWindows)
             }
         }
     }
+}
+
+private struct TimerLength: Hashable, Identifiable {
+    let seconds: Int
+    var id: Int { seconds }
+    var title: String { String(format: L("%d seconds"), seconds) }
 }
 
 // MARK: Editor
@@ -376,6 +388,8 @@ struct OutputPane: View {
                 }
                 SettingsToggle(title: L("Save every capture there"), symbol: "tray.and.arrow.down.fill", tint: Palette.Vivid.green, isOn: $settings.savesEveryCapture)
                     .disabled(settings.saveFolder == nil)
+                SettingsToggle(title: L("Copy the file’s path too"), subtitle: L("Terminals paste the path, and image apps paste the picture. Some chat apps paste both."), symbol: "terminal.fill", tint: Palette.Vivid.gray, isOn: $settings.copiesPath)
+                    .disabled(settings.saveFolder == nil || !settings.savesEveryCapture)
                 SettingsPicker(title: L("Format"), symbol: "photo.fill", tint: Palette.Vivid.violet, options: Settings.SaveFormat.allCases, label: \.title, selection: $settings.saveFormat)
                 if settings.saveFormat != .png {
                     SettingsRow(title: L("Quality"), symbol: "slider.horizontal.3", tint: Palette.Vivid.orange) {
@@ -494,6 +508,9 @@ extension HotAction {
         case .annotateClipboard: ("doc.on.clipboard.fill", Palette.Vivid.gray)
         case .toolbar: ("menubar.dock.rectangle", Palette.Vivid.gray)
         case .pinFiles: ("pin.fill", Palette.Vivid.red)
+        case .scroll: ("arrow.up.and.down.text.horizontal", Palette.Vivid.green)
+        case .timer: ("timer", Palette.Vivid.orange)
+        case .history: ("square.stack.fill", Palette.Vivid.blue)
         }
     }
 }

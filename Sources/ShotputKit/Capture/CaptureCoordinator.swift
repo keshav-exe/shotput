@@ -4,7 +4,24 @@ import ScreenCaptureKit
 /// Runs a capture from trigger to delivery: still, selection, clipboard, then preview or editor.
 @MainActor
 final class CaptureCoordinator {
-    enum Mode { case area, window, screen }
+    typealias Mode = SelectionOverlay.Mode
+
+    /// What happens to a selection once it's made.
+    enum Purpose {
+        /// The image, followed by whatever Settings says comes after a capture.
+        case image
+        /// The image, straight into the editor.
+        case annotate
+        /// The text in it, copied.
+        case text
+        /// The start of a scrolling capture.
+        case scroll
+        /// The image, taken again after a countdown.
+        case timer
+
+        /// Whether the selected pixels themselves are what the capture is for.
+        var usesStill: Bool { self == .image || self == .annotate || self == .text }
+    }
 
     static let shared = CaptureCoordinator()
 
@@ -12,6 +29,13 @@ final class CaptureCoordinator {
     /// The last area selected, in global Cocoa coordinates, for L("Repeat last area").
     private var lastArea: CGRect?
     private var overlay: SelectionOverlay?
+    /// What the open selection is for. Another capture shortcut can change it.
+    private var purpose = Purpose.image {
+        didSet { overlay?.purpose = purpose }
+    }
+    /// Today's window list, for a window captured on its own: asked for as soon as a selection
+    /// is picking windows, so the click doesn't wait for it.
+    private var windowContent: Task<SCShareableContent, Error>?
     /// When the current capture began starting, while it is still on its way to the screen.
     private var startedAt: Date?
     /// When the last selection closed. A shortcut that fires twice, as some mouse utilities do
@@ -24,16 +48,35 @@ final class CaptureCoordinator {
         return Date().timeIntervalSince(startedAt) < 4
     }
 
-    /// - Parameters:
-    ///   - annotate: Open the editor afterwards, whatever the "after capture" preference says.
-    ///   - readText: Copy the text in the selected area instead of the image.
-    func capture(_ mode: Mode, annotate: Bool = false, readText: Bool = false) {
-        // Pressing a capture shortcut while selecting backs out, so one mouse button can toggle.
+    func capture(_ mode: Mode, for wanted: Purpose = .image) {
+        // Before anything else: the second half of a doubled shortcut must not stop the scrolling
+        // or timed capture the selection has just started.
+        guard overlay != nil || Date().timeIntervalSince(overlayClosedAt) > 0.35 else { return }
+        // One scrolling or timed capture at a time; starting another puts the first away.
+        if ScrollCapture.shared.isActive {
+            // The same shortcut again means the scrolling is done.
+            if wanted == .scroll { return ScrollCapture.shared.finish() }
+            ScrollCapture.shared.cancel()
+        }
+        if CaptureTimer.shared.isActive {
+            CaptureTimer.shared.cancel()
+            if wanted == .timer { return }
+        }
         if let overlay {
-            overlay.cancel()
+            // The same shortcut again backs out, so one mouse button can toggle. A different one
+            // switches the open selection to what it asks for.
+            if mode == .screen {
+                purpose = wanted
+                overlay.finishWithScreen()
+            } else if mode == overlay.mode, wanted == purpose {
+                overlay.cancel()
+            } else {
+                purpose = wanted
+                overlay.setMode(mode)
+            }
             return
         }
-        guard !isStarting, Date().timeIntervalSince(overlayClosedAt) > 0.35, ScreenPermission.ensure() else { return }
+        guard !isStarting, ScreenPermission.ensure() else { return }
         let token = Date()
         startedAt = token
         let previousApp = NSWorkspace.shared.frontmostApplication
@@ -41,42 +84,54 @@ final class CaptureCoordinator {
         Task {
             defer { if startedAt == token { startedAt = nil } }
             do {
+                if mode == .screen, !wanted.usesStill {
+                    guard let screen = NSScreen.underMouse else { return }
+                    begin(wanted, CaptureRegion(rect: screen.frame, screen: screen), appName: previousApp?.localizedName)
+                    return
+                }
                 if mode == .screen {
                     guard let shot = try await ScreenCapturer.stills(
                         only: NSScreen.underMouse, showsCursor: Settings.shared.showsPointer
                     ).first, startedAt == token else { return }
                     let capture = Capture(image: shot.image, scale: shot.scale, screen: shot.screen)
                     capture.appName = previousApp?.localizedName
-                    deliver(capture, annotate: annotate)
+                    deliver(capture, annotate: wanted == .annotate)
                     return
                 }
 
                 let shots = try await ScreenCapturer.stills()
                 guard !shots.isEmpty, startedAt == token, overlay == nil else { return }
-                let overlay = SelectionOverlay(mode: mode == .window ? .window : .area)
+                let overlay = SelectionOverlay(mode: mode)
                 self.overlay = overlay
-                // A window capture needs today's window list: fetched while the pointer moves when
-                // picking a window, and only if a click asks for one when selecting an area.
-                let windowContent: Task<SCShareableContent, Error>? = mode == .window
-                    ? Task { try await ScreenCapturer.shareableContent() }
-                    : nil
+                purpose = wanted
+                overlay.onModeChange = { [weak self] in self?.prepareWindowContent(for: $0) }
                 overlay.present(shots: shots, windows: ScreenCapturer.onScreenWindows()) { outcome in
                     self.overlay = nil
                     self.overlayClosedAt = Date()
-                    self.finish(outcome, content: windowContent, annotate: annotate, readText: readText, previousApp: previousApp)
+                    let content = self.windowContent
+                    self.windowContent = nil
+                    self.finish(outcome, content: content, purpose: self.purpose, previousApp: previousApp)
                 }
+                prepareWindowContent(for: mode)
             } catch {
                 ScreenPermission.explain()
             }
         }
     }
 
+    private func prepareWindowContent(for mode: Mode) {
+        guard mode == .window, windowContent == nil else { return }
+        windowContent = Task { try await ScreenCapturer.shareableContent() }
+    }
+
     private func finish(
-        _ outcome: SelectionOverlay.Outcome, content: Task<SCShareableContent, Error>?, annotate: Bool, readText: Bool,
+        _ outcome: SelectionOverlay.Outcome, content: Task<SCShareableContent, Error>?, purpose: Purpose,
         previousApp: NSRunningApplication?
     ) {
+        let annotate = purpose == .annotate, readText = purpose == .text
         // Hand focus back, so a paste lands where the user was working. The editor keeps it instead.
-        let opensEditor = !readText && (annotate || Settings.shared.afterCapture == .editor)
+        var opensEditor = purpose.usesStill && !readText && (annotate || Settings.shared.afterCapture == .editor)
+        if case .color = outcome { opensEditor = false }
         if case .cancelled = outcome {
             content?.cancel()
             previousApp?.activate()
@@ -85,9 +140,28 @@ final class CaptureCoordinator {
         if !opensEditor { previousApp?.activate() }
         let appName = previousApp?.localizedName
 
+        if !purpose.usesStill, let region = CaptureRegion(outcome) {
+            content?.cancel()
+            begin(purpose, region, appName: appName)
+            return
+        }
+
         switch outcome {
         case .cancelled:
             break
+        case let .color(ink):
+            content?.cancel()
+            Output.copyToClipboard(text: ink.hexString)
+            HUD.show(String(format: L("Copied %@"), ink.hexString), icon: .eyedropper)
+        case let .screen(shot):
+            content?.cancel()
+            if readText {
+                copyText(in: shot.image)
+                return
+            }
+            let capture = Capture(image: shot.image, scale: shot.scale, screen: shot.screen)
+            capture.appName = appName
+            deliver(capture, annotate: annotate)
         case let .area(rect, shot):
             content?.cancel()
             guard let image = shot.crop(rect) else { return }
@@ -134,35 +208,73 @@ final class CaptureCoordinator {
         }
     }
 
-    private func copyText(in image: CGImage) {
-        TextRecognizer.recognize(image) { text, lines in
-            guard let text else {
-                HUD.show(L("No text found"), icon: .textFound)
-                return
-            }
-            Output.copyToClipboard(text: text)
-            HUD.show(String(format: lines == 1 ? L("Copied %d line of text") : L("Copied %d lines of text"), lines))
+    /// Hands a selection to whatever works on the live screen rather than the still.
+    private func begin(_ purpose: Purpose, _ region: CaptureRegion, appName: String?) {
+        switch purpose {
+        case .image, .annotate, .text: break
+        case .scroll: ScrollCapture.shared.begin(region, appName: appName)
+        case .timer: CaptureTimer.shared.begin(region, appName: appName)
         }
     }
 
-    private func deliver(_ capture: Capture, annotate: Bool) {
+    private func copyText(in image: CGImage) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let code = CodeReader.payload(in: image)
+            DispatchQueue.main.async {
+                if let code {
+                    Output.copyToClipboard(text: code)
+                    HUD.show(L("Copied what the code says"), icon: .qrCode)
+                    return
+                }
+                TextRecognizer.recognize(image) { text, lines in
+                    guard let text else {
+                        HUD.show(L("No text found"), icon: .textFound)
+                        return
+                    }
+                    Output.copyToClipboard(text: text)
+                    HUD.show(String(format: lines == 1 ? L("Copied %d line of text") : L("Copied %d lines of text"), lines))
+                }
+            }
+        }
+    }
+
+    /// Everything that follows a finished capture: clipboard, saving, history, then the preview or
+    /// editor. Scrolling and timed captures come through here too.
+    func deliver(_ capture: Capture, annotate: Bool = false) {
         retire(lastCapture)
         lastCapture = capture
         let settings = Settings.shared
         let after = annotate ? Settings.AfterCapture.editor : settings.afterCapture
 
         let savesToFolder = settings.savesEveryCapture && settings.resolvedSaveFolder() != nil
+        let copiesPath = settings.copiesPath
         if settings.playsSound { CaptureSound.play() }
         if settings.showsFlash, let rect = capture.screenRect { CaptureFlash.show(over: rect) }
         NotificationCenter.default.post(name: .shotputDidCapture, object: nil)
+        CaptureHistory.shared.add(capture)
 
+        // The clipboard as this capture left it, so its path is never added over something newer.
+        // Only touched on the main thread.
+        nonisolated(unsafe) var copied: Int?
         // The clipboard is filled straight away in every mode, so pasting never waits on a choice.
         DispatchQueue.global(qos: .userInitiated).async {
             guard let png = capture.png() else { return }
-            let file = savesToFolder ? capture.fileData() : nil
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak self] in
+                // A large capture can finish encoding after a small one taken later, or after the
+                // editor has copied it with its marks. The newest wins.
+                guard self?.lastCapture === capture, !capture.isEdited else { return }
                 Output.copyToClipboard(png.data)
-                if let file { Output.save(file, relativeTo: nil) { _ in } }
+                copied = NSPasteboard.general.changeCount
+            }
+            // After the clipboard, which shouldn't wait for a second encoding as JPEG or HEIC.
+            guard savesToFolder, let file = capture.fileData() else { return }
+            DispatchQueue.main.async {
+                Output.save(file, relativeTo: nil) { [weak self] url in
+                    // Only while the clipboard still holds this capture and nothing newer.
+                    guard let url, copiesPath, self?.lastCapture === capture, !capture.isEdited,
+                          NSPasteboard.general.changeCount == copied else { return }
+                    Output.copyToClipboard(png.data, path: url)
+                }
             }
         }
 
@@ -171,8 +283,6 @@ final class CaptureCoordinator {
         case .editor: EditorManager.shared.open(capture)
         case .clipboard: break
         }
-        // Ready for the next one before it is asked for.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { ScreenCapturer.warmUp() }
     }
 
     /// A screenshot macOS took and saved itself. It already made its sound and flash, and its
@@ -181,9 +291,12 @@ final class CaptureCoordinator {
         retire(lastCapture)
         lastCapture = capture
         NotificationCenter.default.post(name: .shotputDidCapture, object: nil)
+        CaptureHistory.shared.add(capture)
         DispatchQueue.global(qos: .userInitiated).async {
             guard let png = capture.png() else { return }
-            DispatchQueue.main.async { Output.copyToClipboard(png.data) }
+            DispatchQueue.main.async { [weak self] in
+                if self?.lastCapture === capture, !capture.isEdited { Output.copyToClipboard(png.data) }
+            }
         }
         switch Settings.shared.afterCapture {
         case .preview: PreviewPanelController.shared.show(capture)
@@ -198,7 +311,7 @@ final class CaptureCoordinator {
         guard let capture else { return }
         DispatchQueue.global(qos: .utility).async {
             _ = capture.png()
-            DispatchQueue.main.async { capture.compact() }
+            capture.compact()
         }
     }
 
@@ -237,7 +350,12 @@ final class CaptureCoordinator {
             return
         }
         PreviewPanelController.shared.dismiss(lastCapture)
-        EditorManager.shared.open(lastCapture)
+        // History may already have a live capture for this row, with later redactions.
+        if let id = lastCapture.historyID, let live = CaptureHistory.shared.liveCapture(for: id) {
+            EditorManager.shared.open(live)
+        } else {
+            EditorManager.shared.open(lastCapture)
+        }
     }
 
     /// Opens whatever image is on the clipboard, so screenshots from other tools can be marked up too.

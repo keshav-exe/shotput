@@ -39,56 +39,75 @@ struct WindowInfo {
 
 @MainActor
 enum ScreenCapturer {
-    /// Asking ScreenCaptureKit what's on screen is the slowest part of starting a capture, often
-    /// longer than taking the stills. Displays and Shotput's own app rarely change, so the answer
-    /// is kept and refreshed in the background after each capture. Anything that needs the
-    /// current window list (window captures, or Shotput's own windows) still asks afresh.
-    private static var cached: (content: SCShareableContent, date: Date)?
+    /// Display stills need the same displays and Shotput's app. Window captures and stills that
+    /// include Shotput's windows need a fresh window list.
+    private static var cached: SCShareableContent?
     private static var refreshing: Task<SCShareableContent, Error>?
+    private static var displayGeneration = 0
     private static var screensObserver: Any?
+    private static var wakeObserver: Any?
 
     static func shareableContent() async throws -> SCShareableContent {
+        observeScreensIfNeeded()
+        let generation = displayGeneration
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        cached = (content, Date())
+        try Task.checkCancellation()
+        if generation == displayGeneration { cached = content }
         return content
     }
 
-    /// Content good enough for display stills: cached when it is recent and the displays match.
+    private static var matchingContent: SCShareableContent? {
+        guard let cached,
+              Set(cached.displays.map(\.displayID)) == Set(NSScreen.screens.compactMap(\.displayID)) else { return nil }
+        // ScreenCaptureKit may leave Shotput out of the list when it has no windows yet.
+        if NSApp?.windows.contains(where: \.isVisible) == true,
+           !cached.applications.contains(where: { $0.processID == ProcessInfo.processInfo.processIdentifier }) { return nil }
+        return cached
+    }
+
     static func displayContent() async throws -> SCShareableContent {
-        observeScreensIfNeeded()
-        if let cached, Date().timeIntervalSince(cached.date) < 120,
-           Set(cached.content.displays.map(\.displayID)) == Set(NSScreen.screens.compactMap(\.displayID)) {
-            return cached.content
-        }
-        if let refreshing { return try await refreshing.value }
-        return try await shareableContent()
+        if let matchingContent { return matchingContent }
+        return try await refreshDisplayContent().value
     }
 
     /// Stills of the displays, from cached content when it serves. If ScreenCaptureKit turns the
     /// cached content down (a display slept, or changed), it asks again once before giving up,
     /// so a stale cache never reads as missing permission.
     static func stills(only: NSScreen? = nil, showsCursor: Bool = false) async throws -> [DisplayShot] {
-        // Shotput's own windows in the still need the window list as it is now.
-        if Settings.shared.capturesOwnWindows {
+        // Picking out single windows, Shotput's own or the desktop icons, needs the list as it is now.
+        if Settings.shared.capturesOwnWindows || Settings.shared.hidesDesktopIcons {
             return try await captureDisplays(try await shareableContent(), only: only, showsCursor: showsCursor)
         }
         do {
             return try await captureDisplays(try await displayContent(), only: only, showsCursor: showsCursor)
         } catch {
-            cached = nil
+            invalidateDisplayContent()
             return try await captureDisplays(try await shareableContent(), only: only, showsCursor: showsCursor)
         }
     }
 
-    /// Fetches fresh content off the critical path, so the next capture starts at once.
+    /// Fills an empty cache off the capture path.
     static func warmUp() {
-        guard refreshing == nil, CGPreflightScreenCaptureAccess() else { return }
-        if let cached, Date().timeIntervalSince(cached.date) < 10 { return }
-        observeScreensIfNeeded()
-        refreshing = Task {
-            defer { refreshing = nil }
+        guard matchingContent == nil, refreshing == nil, CGPreflightScreenCaptureAccess() else { return }
+        _ = refreshDisplayContent()
+    }
+
+    private static func refreshDisplayContent() -> Task<SCShareableContent, Error> {
+        if let refreshing { return refreshing }
+        let generation = displayGeneration
+        let task = Task {
+            defer { if generation == displayGeneration { refreshing = nil } }
             return try await shareableContent()
         }
+        refreshing = task
+        return task
+    }
+
+    private static func invalidateDisplayContent() {
+        displayGeneration += 1
+        cached = nil
+        refreshing?.cancel()
+        refreshing = nil
     }
 
     private static func observeScreensIfNeeded() {
@@ -97,7 +116,15 @@ enum ScreenCapturer {
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
         ) { _ in
             MainActor.assumeIsolated {
-                cached = nil
+                invalidateDisplayContent()
+                warmUp()
+            }
+        }
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { _ in
+            MainActor.assumeIsolated {
+                invalidateDisplayContent()
                 warmUp()
             }
         }
@@ -110,13 +137,20 @@ enum ScreenCapturer {
         let ownPID = ProcessInfo.processInfo.processIdentifier
         let own = content.applications.filter { $0.processID == ownPID }
         let includesOwn = Settings.shared.capturesOwnWindows
-        let ownFloating = content.windows.filter { $0.owningApplication?.processID == ownPID && $0.windowLayer != 0 }
+        let ownFloating = includesOwn
+            ? content.windows.filter { $0.owningApplication?.processID == ownPID && $0.windowLayer != 0 }
+            : []
+        // Finder draws the icons in one window per display, just above the wallpaper.
+        let iconLevel = Int(CGWindowLevelForKey(.desktopIconWindow))
+        let icons = Settings.shared.hidesDesktopIcons ? content.windows.filter { $0.windowLayer == iconLevel } : []
+        let ownWindows = icons.isEmpty ? [] : content.windows.filter { $0.owningApplication?.processID == ownPID }
         var jobs: [(screen: NSScreen, filter: SCContentFilter, configuration: SCStreamConfiguration)] = []
         for display in content.displays {
             guard let screen = NSScreen.screens.first(where: { $0.displayID == display.displayID }),
                   only == nil || only == screen else { continue }
             let filter = includesOwn
-                ? SCContentFilter(display: display, excludingWindows: ownFloating)
+                ? SCContentFilter(display: display, excludingWindows: ownFloating + icons)
+                : !icons.isEmpty ? SCContentFilter(display: display, excludingWindows: ownWindows + icons)
                 : SCContentFilter(display: display, excludingApplications: own, exceptingWindows: [])
             let scale = CGFloat(filter.pointPixelScale)
             let configuration = SCStreamConfiguration()

@@ -8,6 +8,7 @@ import AppKit
 final class PreviewPanelController {
     static let shared = PreviewPanelController()
 
+    @MainActor
     private final class Card {
         let capture: Capture
         let panel: NSPanel
@@ -31,6 +32,7 @@ final class PreviewPanelController {
     /// Follows the pointer while it's over the stack. Runs only then.
     private var hoverPoll: Timer?
     private var leftAt: Date?
+    private var copyRequest: UUID?
 
     /// More than this and the oldest makes room.
     private static let limit = 12
@@ -128,9 +130,20 @@ final class PreviewPanelController {
             EditorManager.shared.open(capture)
         }
         view.onCopy = { [weak self, weak card] in
-            if let png = capture.png() { Output.copyToClipboard(png.data) }
-            // Long enough to see the check land, short enough not to linger.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { if let card { self?.remove(card, animated: true) } }
+            guard let self else { return }
+            let request = UUID()
+            self.copyRequest = request
+            let clipboardVersion = NSPasteboard.general.changeCount
+            DispatchQueue.global(qos: .userInitiated).async { [weak self, weak card] in
+                let png = capture.png()
+                DispatchQueue.main.async {
+                    if let png, self?.copyRequest == request, NSPasteboard.general.changeCount == clipboardVersion {
+                        Output.copyToClipboard(png.data)
+                    }
+                    // Long enough to see the check land.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { if let card { self?.remove(card, animated: true) } }
+                }
+            }
         }
         view.onPin = { [weak self, weak card] in
             guard let card, PinStore.shared.pin(capture) else { return }
@@ -146,8 +159,23 @@ final class PreviewPanelController {
         }
         view.onSave = { [weak self, weak card] in
             if let card { self?.remove(card, animated: true) }
-            guard let file = capture.fileData() else { return }
-            Output.save(file, relativeTo: nil) { _ in }
+            DispatchQueue.global(qos: .userInitiated).async {
+                guard let file = capture.fileData() else { return }
+                DispatchQueue.main.async { Output.save(file, relativeTo: nil) { _ in } }
+            }
+        }
+        view.onSavePath = { [weak self, weak card] in
+            if let card { self?.remove(card, animated: true) }
+            DispatchQueue.global(qos: .userInitiated).async {
+                guard let file = capture.fileData() else { return }
+                DispatchQueue.main.async {
+                    Output.save(file, relativeTo: nil) { url in
+                        guard let url else { return }
+                        Output.copyToClipboard(text: url.path(percentEncoded: false))
+                        HUD.show(L("Copied the file’s path"), icon: .path)
+                    }
+                }
+            }
         }
         view.onClose = { [weak self, weak card] in if let card { self?.remove(card, animated: true) } }
         view.onCloseAll = { [weak self] in self?.dismissAll() }
@@ -240,6 +268,7 @@ final class PreviewPanelController {
         let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.followPointer() }
         }
+        timer.tolerance = 0.01
         RunLoop.main.add(timer, forMode: .common)
         hoverPoll = timer
     }
@@ -249,15 +278,16 @@ final class PreviewPanelController {
     private func followPointer() {
         guard !cards.isEmpty else { return endHover() }
         let mouse = NSEvent.mouseLocation
-        let over = cards.contains { thumbnail(of: $0).insetBy(dx: -14, dy: -14).contains(mouse) }
+        let thumbnails = thumbnailFrames()
+        let over = thumbnails.contains { $0.insetBy(dx: -14, dy: -14).contains(mouse) }
         if over || NSEvent.pressedMouseButtons != 0 {
             leftAt = nil
         } else if let leftAt {
-            if Date().timeIntervalSince(leftAt) > 0.3 { endHover() }
+            if Date().timeIntervalSince(leftAt) > 0.3 { return endHover() }
         } else {
             leftAt = Date()
         }
-        syncHover()
+        syncHover(at: mouse, thumbnails: thumbnails)
     }
 
     private func endHover() {
@@ -274,18 +304,22 @@ final class PreviewPanelController {
 
     /// Controls show on the one card under the pointer, the topmost where they overlap.
     private func syncHover() {
-        let mouse = NSEvent.mouseLocation
-        let pointed = hoverPoll == nil && !isSpread ? nil : cards.first { thumbnail(of: $0).contains(mouse) }
-        for card in cards { card.view.setControlsVisible(card === pointed) }
+        syncHover(at: NSEvent.mouseLocation, thumbnails: thumbnailFrames())
+    }
+
+    private func syncHover(at mouse: CGPoint, thumbnails: [CGRect]) {
+        let pointed = hoverPoll == nil && !isSpread ? nil : thumbnails.firstIndex { $0.contains(mouse) }
+        for (index, card) in cards.enumerated() { card.view.setControlsVisible(index == pointed) }
     }
 
     /// The card itself, without the margin its shadow lives in. Where it's going, not where it
     /// is mid-animation, so hovering doesn't flicker as cards slide.
-    private func thumbnail(of card: Card) -> CGRect {
-        guard let index = cards.firstIndex(where: { $0 === card }) else { return .null }
+    private func thumbnailFrames() -> [CGRect] {
         let frames = layout()
-        let frame = frames.indices.contains(index) ? frames[index] : card.panel.frame
-        return frame.insetBy(dx: Self.margin, dy: Self.margin)
+        return cards.enumerated().map { index, card in
+            let frame = frames.indices.contains(index) ? frames[index] : card.panel.frame
+            return frame.insetBy(dx: Self.margin, dy: Self.margin)
+        }
     }
 
     // MARK: Leaving
@@ -371,9 +405,10 @@ final class PreviewPanelController {
     }
 
     private static func thumbnailSize(for image: CGSize) -> CGSize {
-        let limit = CGSize(width: 232, height: 148)
+        let limit = CGSize(width: 248, height: 160)
         let fit = min(limit.width / max(image.width, 1), limit.height / max(image.height, 1), 1)
-        return CGSize(width: max(image.width * fit, 140), height: max(image.height * fit, 84)).rounded
+        // Never smaller than its controls need: the dock, the name above it, and dismiss.
+        return CGSize(width: max(image.width * fit, 224), height: max(image.height * fit, 124)).rounded
     }
 }
 
@@ -437,6 +472,8 @@ private final class PreviewView: NSView, NSDraggingSource {
     var onAnnotate: (() -> Void)?
     var onCopy: (() -> Void)?
     var onSave: (() -> Void)?
+    /// Saves, then copies where the file went.
+    var onSavePath: (() -> Void)?
     var onClose: (() -> Void)?
     var onPin: (() -> Void)?
     var onFloat: (() -> Void)?
@@ -444,12 +481,16 @@ private final class PreviewView: NSView, NSDraggingSource {
     var onDragEnd: (() -> Void)?
 
     private let capture: Capture
-    private var copyButton: NSButton?
-    private let closeButton = NSView()
-    private let scrim = CALayer()
-    private let buttons = NSStackView()
+    private let scrim = CAGradientLayer()
+    private lazy var dock = PreviewDockHost(
+        onAction: { [weak self] in self?.perform($0) },
+        onClose: { [weak self] in self?.onClose?() }
+    )
     private var mouseDownLocation: CGPoint?
     private var didDrag = false
+    private var dragPreparation: UUID?
+    private var dragEvent: NSEvent?
+    private var thumbnailImage: CGImage?
 
     init(capture: Capture, size: CGSize) {
         self.capture = capture
@@ -466,19 +507,24 @@ private final class PreviewView: NSView, NSDraggingSource {
         layer.contentsGravity = fits ? .center : .resizeAspectFill
         layer.contentsScale = capture.scale
         if fits {
-            layer.contents = capture.image
+            let image = capture.image
+            thumbnailImage = image
+            layer.contents = image
         } else {
-            // A 5K screenshot is some 60 MB on the graphics card; the card shows 232 points of
+            // A 5K screenshot is some 60 MB on the graphics card; the card shows 248 points of
             // it. Scale it down once, off the main thread, to the pixels actually drawn.
             let source = capture.image
             let target = size
-            DispatchQueue.global(qos: .userInitiated).async {
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 let thumbnail = Self.thumbnail(source, filling: target, scale: 2)
-                DispatchQueue.main.async { [weak layer] in
+                DispatchQueue.main.async {
+                    guard let self, let layer = self.layer else { return }
+                    let displayImage = thumbnail ?? source
+                    self.thumbnailImage = displayImage
                     CATransaction.begin()
                     CATransaction.setDisableActions(true)
-                    layer?.contentsScale = 2
-                    layer?.contents = thumbnail ?? source
+                    layer.contentsScale = 2
+                    layer.contents = displayImage
                     CATransaction.commit()
                 }
             }
@@ -487,38 +533,15 @@ private final class PreviewView: NSView, NSDraggingSource {
         layer.borderColor = NSColor.black.withAlphaComponent(0.18).cgColor
 
         scrim.frame = bounds
-        scrim.backgroundColor = NSColor(hex: 0x191917, alpha: 0.55).cgColor
+        // Darkest under the dock, so the screenshot stays readable while its controls show.
+        scrim.colors = [0.5, 0.12, 0.2].map { NSColor(hex: 0x191917, alpha: $0).cgColor }
+        scrim.locations = [0, 0.6, 1]
         scrim.opacity = 0
         layer.addSublayer(scrim)
 
-        buttons.orientation = .horizontal
-        buttons.spacing = 6
-        buttons.alphaValue = 0
-        buttons.translatesAutoresizingMaskIntoConstraints = false
-        buttons.addArrangedSubview(button(.annotate, L("Annotate"), #selector(annotate)))
-        let copy = button(.copy, L("Copy again"), #selector(copyAgain))
-        copyButton = copy
-        buttons.addArrangedSubview(copy)
-        buttons.addArrangedSubview(button(.save, L("Save"), #selector(save)))
-        buttons.addArrangedSubview(button(.float, L("Float on screen"), #selector(floatOnScreen)))
-        buttons.addArrangedSubview(button(.pin, L("Pin to the menu bar"), #selector(pin)))
-        addSubview(buttons)
-        // Dismiss sits apart in the corner, as on the system's own screenshot thumbnail.
-        let dismiss = button(.close, L("Dismiss"), #selector(close))
-        closeButton.translatesAutoresizingMaskIntoConstraints = false
-        closeButton.alphaValue = 0
-        closeButton.addSubview(dismiss)
-        addSubview(closeButton)
-        NSLayoutConstraint.activate([
-            buttons.centerXAnchor.constraint(equalTo: centerXAnchor),
-            buttons.centerYAnchor.constraint(equalTo: centerYAnchor),
-            closeButton.topAnchor.constraint(equalTo: topAnchor, constant: 4),
-            closeButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
-            dismiss.topAnchor.constraint(equalTo: closeButton.topAnchor),
-            dismiss.bottomAnchor.constraint(equalTo: closeButton.bottomAnchor),
-            dismiss.leadingAnchor.constraint(equalTo: closeButton.leadingAnchor),
-            dismiss.trailingAnchor.constraint(equalTo: closeButton.trailingAnchor),
-        ])
+        dock.frame = bounds
+        dock.autoresizingMask = [.width, .height]
+        addSubview(dock)
 
         addTrackingArea(NSTrackingArea(
             rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self
@@ -543,18 +566,27 @@ private final class PreviewView: NSView, NSDraggingSource {
         return context.makeImage()
     }
 
-    private func button(_ icon: Icon, _ label: String, _ action: Selector) -> NSButton {
-        NSButton.glassCircle(icon, label: label, target: self, action: action)
+    private func perform(_ action: PreviewAction) {
+        switch action {
+        case .annotate: onAnnotate?()
+        case .copy: copyAgain()
+        // ⌥ for the path, which is what a terminal wants.
+        case .save: NSEvent.modifierFlags.contains(.option) ? onSavePath?() : onSave?()
+        case .float: onFloat?()
+        case .pin: onPin?()
+        }
     }
 
     @objc private func annotate() { onAnnotate?() }
     @objc private func copyAgain() {
-        copyButton?.confirm(restoring: .copy)
+        // The preview leaves once the copy lands, so the check never has to turn back.
+        dock.model.copied = true
         onCopy?()
     }
     @objc private func pin() { onPin?() }
     @objc private func floatOnScreen() { onFloat?() }
     @objc private func save() { onSave?() }
+    @objc private func savePath() { onSavePath?() }
     @objc private func close() { onClose?() }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -581,8 +613,14 @@ private final class PreviewView: NSView, NSDraggingSource {
             context.duration = 0.18
             context.allowsImplicitAnimation = true
             scrim.opacity = hovered ? 1 : 0
-            buttons.animator().alphaValue = hovered ? 1 : 0
-            closeButton.animator().alphaValue = hovered ? 1 : 0
+        }
+        dock.model.isVisible = hovered
+        // Cards slide under a still pointer, which tracking never notices, so look where it is.
+        if hovered, let window {
+            dock.point(at: dock.convert(window.mouseLocationOutsideOfEventStream, from: nil))
+        } else {
+            dock.model.pointerX = nil
+            dock.model.pointsAtClose = false
         }
     }
 
@@ -591,22 +629,46 @@ private final class PreviewView: NSView, NSDraggingSource {
     override func mouseDown(with event: NSEvent) {
         mouseDownLocation = event.locationInWindow
         didDrag = false
+        dragPreparation = nil
+        dragEvent = nil
+        // A drag needs the file before the button comes up, so start on it at the press.
+        DispatchQueue.global(qos: .userInitiated).async { [capture] in _ = capture.temporaryFile() }
     }
 
     override func mouseDragged(with event: NSEvent) {
         guard !didDrag, let start = mouseDownLocation,
-              start.distance(to: event.locationInWindow) > 4,
-              let file = capture.temporaryFile() else { return }
+              start.distance(to: event.locationInWindow) > 4 else { return }
+        dragEvent = event
+        guard dragPreparation == nil else { return }
+        let request = UUID()
+        dragPreparation = request
+        DispatchQueue.global(qos: .userInitiated).async { [weak self, capture] in
+            let file = capture.temporaryFile()
+            DispatchQueue.main.async {
+                guard let self, self.dragPreparation == request else { return }
+                self.dragPreparation = nil
+                defer { self.dragEvent = nil }
+                guard let file, let event = self.dragEvent, self.window?.isVisible == true,
+                      NSEvent.pressedMouseButtons & 1 != 0 else { return }
+                self.startDragging(file, with: event)
+            }
+        }
+    }
+
+    private func startDragging(_ file: URL, with event: NSEvent) {
         didDrag = true
         let item = NSDraggingItem(pasteboardWriter: file as NSURL)
-        item.setDraggingFrame(bounds, contents: NSImage(cgImage: capture.image, size: bounds.size))
+        let image = thumbnailImage ?? capture.image
+        item.setDraggingFrame(bounds, contents: NSImage(cgImage: image, size: bounds.size))
         beginDraggingSession(with: [item], event: event, source: self)
         onDragStart?()
     }
 
     override func mouseUp(with event: NSEvent) {
-        if !didDrag, mouseDownLocation != nil { onClick?() }
+        if !didDrag, dragPreparation == nil, mouseDownLocation != nil { onClick?() }
         mouseDownLocation = nil
+        dragPreparation = nil
+        dragEvent = nil
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
@@ -617,6 +679,7 @@ private final class PreviewView: NSView, NSDraggingSource {
         add(L("Annotate"), #selector(annotate))
         add(L("Copy"), #selector(copyAgain))
         add(L("Save…"), #selector(save))
+        add(L("Save and Copy Path"), #selector(savePath))
         add(L("Float on screen"), #selector(floatOnScreen))
         add(L("Pin"), #selector(pin))
         menu.addItem(.separator())

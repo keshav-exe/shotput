@@ -21,6 +21,38 @@ enum TextRecognizer {
             }
         }
     }
+
+    /// One recognised line, with the Vision candidate so a character range can become a box.
+    struct Line {
+        let text: String
+        let candidate: VNRecognizedText
+        let observation: VNRecognizedTextObservation
+    }
+
+    /// Accurate OCR, slow, so call it off the main thread. Boxes stay in Vision's normalised,
+    /// bottom-left space until the caller maps them onto the image.
+    static func recognizeLinesSync(_ image: CGImage) -> [Line] {
+        // Cropped images can keep a parent pixel format Vision ignores, so redraw first.
+        let source = redrawn(image) ?? image
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        request.automaticallyDetectsLanguage = true
+        try? VNImageRequestHandler(cgImage: source).perform([request])
+        return (request.results ?? []).compactMap { observation in
+            guard let candidate = observation.topCandidates(1).first else { return nil }
+            return Line(text: candidate.string, candidate: candidate, observation: observation)
+        }
+    }
+
+    private static func redrawn(_ image: CGImage) -> CGImage? {
+        guard let ctx = CGContext(
+            data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        return ctx.makeImage()
+    }
 }
 
 /// A short message near the bottom of the screen, for results that have no window to show them in.
@@ -61,7 +93,7 @@ enum HUD {
             }
         }
         dismissal = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + (message.count > 36 ? 3.2 : 1.8), execute: work)
     }
 }
 

@@ -77,6 +77,9 @@ final class EditorModel: ObservableObject {
            let saved = try? JSONDecoder().decode([String: MarkStyle].self, from: data) {
             for (name, style) in saved { if let tool = Tool(rawValue: name) { styles[tool] = style } }
         }
+        // Earlier versions could leave the rectangle tool holding a solid fill, and the other way round.
+        if styles[.rectangle]?.fill == .solid { styles[.rectangle]?.fill = .outline }
+        styles[.filledRectangle]?.fill = .solid
         self.styles = styles
         style = styles[tool] ?? .defaults(for: tool)
         snapsToEdges = defaults.object(forKey: "editor.snapsToEdges") as? Bool ?? true
@@ -122,6 +125,23 @@ final class EditorModel: ObservableObject {
 
     func make(_ kind: Annotation.Kind) -> Annotation {
         Annotation(kind: kind, style: style(for: tool))
+    }
+
+    /// Cover secrets found by OCR. One undo step, even when several boxes land.
+    func addRedactions(_ marks: [Annotation]) {
+        guard !marks.isEmpty else { return }
+        perform { $0.append(contentsOf: marks) }
+        select(marks.map(\.id))
+    }
+
+    /// Drops or pastes pictures as marks. `rects` matches `pictures`.
+    func addImages(_ pictures: [MarkImage], rects: [CGRect]) {
+        guard !pictures.isEmpty, pictures.count == rects.count else { return }
+        let style = style(for: .image)
+        let marks = zip(pictures, rects).map { Annotation(kind: .image($0.1, $0.0), style: style) }
+        perform { $0.append(contentsOf: marks) }
+        setTool(.select)
+        select(marks.map(\.id))
     }
 
     // MARK: Editing with undo
@@ -541,7 +561,16 @@ final class EditorModel: ObservableObject {
     ///   dragging through the colour picker.
     func setStyle(coalesce: String? = nil, _ change: (inout MarkStyle) -> Void) {
         change(&style)
-        let target = styleTool
+        var target = styleTool
+        if Self.rectangleTools.contains(target) {
+            // The two rectangle tools differ only by fill. A fill picked on either belongs to the
+            // one that draws it, and that is the one the next rectangle comes from.
+            target = style.fill == .solid ? .filledRectangle : .rectangle
+            if Self.rectangleTools.contains(tool), tool != target {
+                tool = target
+                defaults.set(target.rawValue, forKey: "editor.toolName")
+            }
+        }
         let before = style(for: target)
         var stored = before
         change(&stored)
@@ -549,7 +578,10 @@ final class EditorModel: ObservableObject {
         carrySharedSettings(from: target, before: before, after: stored)
         saveStyles()
 
-        guard selectedID != nil, let selected else { return }
+        guard selectedID != nil, let selected else {
+            style = stored
+            return
+        }
         if coalesce == nil || coalesce != coalesceKey {
             beginGesture()
         }
@@ -562,6 +594,14 @@ final class EditorModel: ObservableObject {
                 // The curved toggle reshapes the selected line or arrow, not only the next one.
                 if copy.style.curved != wasCurved, copy.endpoints != nil {
                     copy = copy.style.curved ? copy.withAutomaticBend() : { var c = copy; c.bend = nil; return c }()
+                }
+                // Zoom is how much larger the loupe is than what it shows, so the loupe follows it.
+                if case let .magnifier(source, loupe) = copy.kind, copy.style.size != list[index].style.size {
+                    let zoom = min(max(copy.style.size, 1.5), 4)
+                    let size = CGSize(width: source.width * zoom, height: source.height * zoom)
+                    copy.kind = .magnifier(source: source, loupe: CGRect(
+                        x: loupe.midX - size.width / 2, y: loupe.midY - size.height / 2, width: size.width, height: size.height
+                    ))
                 }
                 list[index] = copy
             }
@@ -619,6 +659,7 @@ final class EditorModel: ObservableObject {
     /// Tools that draw in ink. The highlighter, redaction, and spotlight keep their own colour and
     /// opacity: a red highlighter or a 50% redaction is never what the last arrow meant.
     private static let inkTools: Set<Tool> = [.rectangle, .filledRectangle, .ellipse, .line, .arrow, .text, .counter, .pen]
+    private static let rectangleTools: Set<Tool> = [.rectangle, .filledRectangle]
     /// Tools whose size is a line width. A font size or a step number's diameter is not.
     private static let strokeTools: Set<Tool> = [.rectangle, .ellipse, .line, .arrow, .pen]
 

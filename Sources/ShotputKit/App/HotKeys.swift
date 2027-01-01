@@ -83,6 +83,7 @@ struct Shortcut: Codable, Equatable {
 /// Things a shortcut, a mouse button, or a URL can trigger.
 enum HotAction: String, CaseIterable, Identifiable {
     case area, areaAnnotate, window, screen, annotateLast, repeatArea, text, annotateClipboard, toolbar, pinFiles
+    case scroll, timer, history
 
     var id: String { rawValue }
 
@@ -98,6 +99,9 @@ enum HotAction: String, CaseIterable, Identifiable {
         case .annotateClipboard: L("Annotate clipboard image")
         case .toolbar: L("Capture bar")
         case .pinFiles: L("Pin selected files")
+        case .scroll: L("Capture a scrolling area")
+        case .timer: L("Capture area after a timer")
+        case .history: L("Capture history")
         }
     }
 
@@ -113,6 +117,9 @@ enum HotAction: String, CaseIterable, Identifiable {
         case .annotateClipboard: .clipboard
         case .toolbar: .toolbar
         case .pinFiles: .pin
+        case .scroll: .scroll
+        case .timer: .timer
+        case .history: .history
         }
     }
 
@@ -129,6 +136,9 @@ enum HotAction: String, CaseIterable, Identifiable {
         case .annotateClipboard: L("Opens the image on the clipboard in the editor.")
         case .toolbar: L("Shotput’s captures and macOS’s own recorder, in one bar.")
         case .pinFiles: L("Pins what’s selected in Finder, and sends it flying to your pins.")
+        case .scroll: L("Pick an area and scroll it. The whole page comes out as one image.")
+        case .timer: L("Pick an area, get a menu or hover ready, and it’s captured after the count.")
+        case .history: L("Every recent capture, ready to copy, drag or annotate again.")
         }
     }
 
@@ -142,7 +152,9 @@ enum HotAction: String, CaseIterable, Identifiable {
         case .annotateLast: Shortcut(keyCode: kVK_ANSI_E, hyper)
         case .text: Shortcut(keyCode: kVK_ANSI_T, hyper)
         case .pinFiles: Shortcut(keyCode: kVK_ANSI_P, hyper)
-        case .repeatArea, .annotateClipboard, .toolbar: .none
+        case .scroll: Shortcut(keyCode: kVK_ANSI_L, hyper)
+        case .history: Shortcut(keyCode: kVK_ANSI_H, hyper)
+        case .repeatArea, .annotateClipboard, .toolbar, .timer: .none
         }
     }
 
@@ -151,15 +163,18 @@ enum HotAction: String, CaseIterable, Identifiable {
         let coordinator = CaptureCoordinator.shared
         switch self {
         case .area: coordinator.capture(.area)
-        case .areaAnnotate: coordinator.capture(.area, annotate: true)
+        case .areaAnnotate: coordinator.capture(.area, for: .annotate)
         case .window: coordinator.capture(.window)
         case .screen: coordinator.capture(.screen)
         case .annotateLast: coordinator.annotateLast()
         case .repeatArea: coordinator.repeatLastArea()
-        case .text: coordinator.capture(.area, readText: true)
+        case .text: coordinator.capture(.area, for: .text)
         case .annotateClipboard: coordinator.annotateClipboard()
         case .toolbar: CaptureBar.shared.toggle()
         case .pinFiles: FinderBridge.shared.pinSelection()
+        case .scroll: coordinator.capture(.area, for: .scroll)
+        case .timer: coordinator.capture(.area, for: .timer)
+        case .history: CaptureHistory.shared.toggle()
         }
     }
 }
@@ -180,11 +195,16 @@ final class HotKeyCenter {
     /// Indexes of bindings another app already holds, from the last `register`.
     private(set) var takenIndexes: Set<Int> = []
     private var references: [EventHotKeyRef] = []
-    private var isInstalled = false
+    private var eventHandler: EventHandlerRef?
     /// When each key last fired. Logi Options+ and similar utilities often send a button's
     /// keystroke twice, and a held key repeats; the copy would close the selection the first opened.
     private var lastFired: [UInt32: TimeInterval] = [:]
     private static let repeatWindow: TimeInterval = 0.4
+
+    deinit {
+        unregisterAll()
+        if let eventHandler { RemoveEventHandler(eventHandler) }
+    }
 
     func register(_ bindings: [(shortcut: Shortcut, action: () -> Void)]) {
         unregisterAll()
@@ -214,8 +234,7 @@ final class HotKeyCenter {
     }
 
     private func installHandlerIfNeeded() {
-        guard !isInstalled else { return }
-        isInstalled = true
+        guard eventHandler == nil else { return }
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         InstallEventHandler(GetEventDispatcherTarget(), { _, event, context in
             guard let event, let context else { return OSStatus(eventNotHandledErr) }
@@ -232,7 +251,7 @@ final class HotKeyCenter {
             center.lastFired[id.id] = now
             handler()
             return noErr
-        }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), nil)
+        }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &eventHandler)
     }
 
     /// Registers every action's current shortcut.

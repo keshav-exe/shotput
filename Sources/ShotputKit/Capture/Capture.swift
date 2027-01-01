@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 
 /// One screenshot and where on screen it came from. Mutable state is guarded by a lock.
 final class Capture: @unchecked Sendable {
-    private(set) var image: CGImage
+    var image: CGImage { lock.withLock { pixels } }
     /// Pixels per point.
     let scale: CGFloat
     /// Global Cocoa coordinates of the captured region, when it maps to one.
@@ -14,52 +14,80 @@ final class Capture: @unchecked Sendable {
     let id = UUID()
     /// The app that was in front when the capture was taken, for the file name template.
     var appName: String?
+    /// Set when this capture is a row in capture history, so an editor commit can rewrite that row.
+    var historyID: UUID?
+    /// Matches the history row's revision. A stale editor keeps the old value and cannot rewrite.
+    var historyRevision = 0
     /// Set when the capture was put on a backdrop as it was taken. The editor starts from it,
     /// so changing the background there replaces this one instead of framing it twice.
     var backdrop: (plain: CGImage, style: Backdrop.Style)?
 
     private let lock = NSLock()
-    private var cachedPNG: (data: Data, scale: CGFloat)?
+    // Only callers that need encoded output wait for each other.
+    private let outputLock = NSLock()
+    private var pixels: CGImage
+    private var revision = 0
+    private var cachedPNG: (data: Data, scale: CGFloat, revision: Int)?
     private var cachedFile: URL?
 
     init(image: CGImage, scale: CGFloat, screenRect: CGRect? = nil, screen: NSScreen? = nil) {
-        self.image = image
+        pixels = image
         self.scale = scale
         self.screenRect = screenRect
         self.screen = screen
     }
 
-    var pointSize: CGSize { CGSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale) }
+    var pointSize: CGSize {
+        let image = image
+        return CGSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
+    }
 
     /// Replaces the pixels, for example with the annotated result from the editor.
     func replaceImage(_ newImage: CGImage) {
-        lock.lock()
-        image = newImage
-        cachedPNG = nil
-        cachedFile = nil
-        lock.unlock()
+        lock.withLock {
+            pixels = newImage
+            revision += 1
+            cachedPNG = nil
+            cachedFile = nil
+        }
     }
+
+    /// Whether the editor has put its marks into the pixels since this was taken.
+    var isEdited: Bool { lock.withLock { revision > 0 } }
 
     /// Trades the raw bitmap for its PNG once that exists, at full resolution. The image then
     /// decodes again only if something draws it, such as the editor, and keeps the pixels from
     /// then on. A stack of previews holds a few MB each this way, not 60 MB per 5K screenshot.
     func compact() {
-        lock.lock()
-        defer { lock.unlock() }
+        let (cachedPNG, image) = lock.withLock { (self.cachedPNG, pixels) }
         guard let cachedPNG, cachedPNG.scale == scale,
               let source = CGImageSourceCreateWithData(cachedPNG.data as CFData, nil),
               let lazy = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCache: true] as CFDictionary),
               lazy.width == image.width, lazy.height == image.height else { return }
-        image = lazy
+        lock.withLock {
+            if revision == cachedPNG.revision, pixels === image { pixels = lazy }
+        }
     }
 
     /// Encoded once and reused for the clipboard, saving, and dragging. Safe from any thread.
     func png() -> (data: Data, scale: CGFloat)? {
-        lock.lock()
-        defer { lock.unlock() }
-        if let cachedPNG { return cachedPNG }
-        cachedPNG = Output.encode(image, scale: scale)
-        return cachedPNG
+        guard let png = lock.withLock({ cachedPNG }) ?? outputLock.withLock({ encodePNG() }) else { return nil }
+        return (png.data, png.scale)
+    }
+
+    /// Called with the output lock held. An edit can replace the pixels while this encodes.
+    private func encodePNG() -> (data: Data, scale: CGFloat, revision: Int)? {
+        while true {
+            let (cached, image, encodedRevision) = lock.withLock { (cachedPNG, pixels, revision) }
+            if let cached { return cached }
+            let encoded = Output.encode(image, scale: scale).map { ($0.data, $0.scale, encodedRevision) }
+            let stillCurrent = lock.withLock {
+                guard revision == encodedRevision else { return false }
+                cachedPNG = encoded
+                return true
+            }
+            if stillCurrent { return encoded }
+        }
     }
 
     /// The name a saved file gets, from the template in Settings.
@@ -72,26 +100,29 @@ final class Capture: @unchecked Sendable {
     func fileData() -> SavedImage? {
         let format = Settings.SaveFormat(rawValue: UserDefaults.standard.string(forKey: Settings.Key.saveFormat) ?? "") ?? .png
         if format == .png, let png = png() { return SavedImage(data: png.data, name: fileName(.png), type: .png) }
-        lock.lock()
-        let image = image
-        lock.unlock()
         guard let data = Output.encode(image, scale: scale, format: format) else { return nil }
         return SavedImage(data: data, name: fileName(format), type: format.type)
     }
 
     /// A temporary file for drag and drop.
     func temporaryFile() -> URL? {
-        if let cachedFile { return cachedFile }
-        guard let png = png() else { return nil }
-        let url = Output.temporaryDirectory.appendingPathComponent(fileName(.png))
-        do {
-            try FileManager.default.createDirectory(at: Output.temporaryDirectory, withIntermediateDirectories: true)
-            try png.data.write(to: url, options: .atomic)
-        } catch {
-            return nil
+        outputLock.withLock {
+            if let cachedFile = lock.withLock({ cachedFile }) { return cachedFile }
+            guard let png = encodePNG() else { return nil }
+            // Two captures can share a name. An edit also leaves an earlier drag's file intact.
+            let folder = Output.temporaryDirectory.appendingPathComponent("\(id)-\(png.revision)", isDirectory: true)
+            let url = folder.appendingPathComponent(fileName(.png))
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                try png.data.write(to: url, options: .atomic)
+            } catch {
+                return nil
+            }
+            lock.withLock {
+                if revision == png.revision { cachedFile = url }
+            }
+            return url
         }
-        cachedFile = url
-        return url
     }
 }
 
@@ -146,6 +177,15 @@ enum Output {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setData(png, forType: .png)
+    }
+
+    /// The picture and where it's saved, in one. Image apps paste the picture; a terminal, which
+    /// can't, pastes the path.
+    static func copyToClipboard(_ png: Data, path url: URL) {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setData(png, forType: .png)
+        pasteboard.setString(url.path(percentEncoded: false), forType: .string)
     }
 
     static func copyToClipboard(text: String) {

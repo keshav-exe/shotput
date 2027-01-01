@@ -2,7 +2,12 @@ import AppKit
 
 /// The editor's drawing tools, in toolbar order.
 public enum Tool: String, CaseIterable, Codable {
-    case select, rectangle, filledRectangle, ellipse, line, arrow, text, redact, spotlight, counter, pen, highlight
+    case select, rectangle, filledRectangle, ellipse, line, arrow, text, redact, magnifier, spotlight, counter, pen, highlight
+    /// Not a drawing tool: style controls for an added image mark.
+    case image
+
+    /// Tools that sit in the toolbar group. Image is only for a selected picture.
+    static var toolbar: [Tool] { allCases.filter { $0 != .image } }
 
     var title: String {
         switch self {
@@ -14,10 +19,12 @@ public enum Tool: String, CaseIterable, Codable {
         case .arrow: L("Arrow")
         case .text: L("Text")
         case .redact: L("Redact")
+        case .magnifier: L("Magnifier")
         case .spotlight: L("Spotlight")
         case .counter: L("Step number")
         case .pen: L("Pen")
         case .highlight: L("Highlighter")
+        case .image: L("Image")
         }
     }
 
@@ -32,21 +39,24 @@ public enum Tool: String, CaseIterable, Codable {
         case .arrow: "a"
         case .text: "t"
         case .redact: "b"
+        case .magnifier: "m"
         case .spotlight: "s"
         case .counter: "n"
         case .pen: "p"
         case .highlight: "h"
+        case .image: " "
         }
     }
 
     /// What the toolbar's size control means for this tool.
     var sizeKind: SizeKind {
         switch self {
-        case .rectangle, .ellipse, .line, .arrow, .pen: .stroke
+        case .rectangle, .ellipse, .line, .arrow, .pen, .image: .stroke
         case .text: .font
         case .counter: .counter
         case .redact: .strength
         case .highlight: .marker
+        case .magnifier: .zoom
         case .select, .filledRectangle, .spotlight: .none
         }
     }
@@ -55,7 +65,7 @@ public enum Tool: String, CaseIterable, Codable {
 }
 
 public enum SizeKind {
-    case stroke, font, counter, strength, marker, none
+    case stroke, font, counter, strength, marker, zoom, none
 
     /// The sizes offered in the toolbar's menu, in points.
     var presets: [CGFloat] {
@@ -65,6 +75,7 @@ public enum SizeKind {
         case .counter: [18, 22, 26, 30, 36, 44, 56]
         case .strength: [4, 6, 8, 10, 14, 18, 24, 32]
         case .marker: [8, 12, 16, 20, 24, 32, 40]
+        case .zoom: [1.5, 2, 2.5, 3, 3.5, 4]
         case .none: []
         }
     }
@@ -116,8 +127,10 @@ public struct Ink: Hashable, Codable {
         if let preset = InkColor.allCases.first(where: { $0.hex == hex }) { return preset.name }
         if self == .teal { return L("Teal") }
         if self == .pink { return L("Pink") }
-        return String(format: "#%06X", hex)
+        return hexString
     }
+
+    var hexString: String { String(format: "#%06X", hex) }
 
     private var luminance: CGFloat {
         let r = CGFloat((hex >> 16) & 0xFF) / 255, g = CGFloat((hex >> 8) & 0xFF) / 255, b = CGFloat(hex & 0xFF) / 255
@@ -297,6 +310,8 @@ public struct MarkStyle: Equatable, Codable {
     public var alignment: TextAlign = .left
     public var counter: CounterStyle = .filled
     public var redaction: RedactMode = .pixelate
+    /// Magnifier loupe: circle when true, otherwise a rounded rectangle.
+    public var magnifierCircle = true
 
     public init() {}
 
@@ -309,8 +324,10 @@ public struct MarkStyle: Equatable, Codable {
         case .text: style.size = 20
         case .counter: style.size = 28
         case .redact: style.size = 10; style.color = .black; style.shadow = false
+        case .magnifier: style.size = 2; style.color = .red; style.shadow = true; style.cornerRadius = 8
         case .spotlight: style.opacity = 0.55; style.shadow = false; style.cornerRadius = 8
         case .highlight: style.color = .yellow; style.shadow = false; style.size = 20
+        case .image: style.size = 0; style.shadow = true; style.cornerRadius = 0; style.color = .black
         case .select: break
         }
         return style
@@ -339,6 +356,7 @@ public struct MarkStyle: Equatable, Codable {
         alignment = value(.alignment, base.alignment)
         counter = value(.counter, base.counter)
         redaction = value(.redaction, base.redaction)
+        magnifierCircle = value(.magnifierCircle, base.magnifierCircle)
     }
 }
 
@@ -359,6 +377,10 @@ public struct Annotation: Identifiable, Equatable, Codable {
         case redact(CGRect)
         /// Dims everything outside this rect.
         case spotlight(CGRect)
+        /// A picture dropped or pasted onto the canvas. The bitmap is shared across copies.
+        case image(CGRect, MarkImage)
+        /// Source area and the loupe that shows it enlarged. Zoom lives in `style.size`.
+        case magnifier(source: CGRect, loupe: CGRect)
     }
 
     public let id: UUID
@@ -479,6 +501,8 @@ extension Annotation {
         case .highlight: .highlight
         case .redact: .redact
         case .spotlight: .spotlight
+        case .image: .image
+        case .magnifier: .magnifier
         }
     }
 
@@ -524,8 +548,10 @@ extension Annotation {
             let points = pathPoints() ?? []
             guard let first = points.first else { return .zero }
             return points.dropFirst().reduce(CGRect(origin: first, size: .zero)) { $0.union(CGRect(origin: $1, size: .zero)) }
-        case let .rectangle(r), let .ellipse(r), let .redact(r), let .spotlight(r):
+        case let .rectangle(r), let .ellipse(r), let .redact(r), let .spotlight(r), let .image(r, _):
             return r
+        case let .magnifier(source, loupe):
+            return source.union(loupe)
         case let .text(origin, string):
             return TextMetrics.frame(origin: origin, string: string, style: style, wrap: wrapWidth)
         case let .counter(center, _):
@@ -542,9 +568,16 @@ extension Annotation {
     /// Rect-shaped kinds resize from their corners.
     var resizableRect: CGRect? {
         switch kind {
-        case let .rectangle(r), let .ellipse(r), let .redact(r), let .spotlight(r): r
+        case let .rectangle(r), let .ellipse(r), let .redact(r), let .spotlight(r), let .image(r, _): r
+        case let .magnifier(_, loupe): loupe
         default: nil
         }
+    }
+
+    /// Magnifier source, which moves and resizes separately from the loupe.
+    var magnifierSource: CGRect? {
+        if case let .magnifier(source, _) = kind { return source }
+        return nil
     }
 
     var endpoints: (from: CGPoint, to: CGPoint)? {
@@ -561,8 +594,16 @@ extension Annotation {
         case .ellipse: copy.kind = .ellipse(rect)
         case .redact: copy.kind = .redact(rect)
         case .spotlight: copy.kind = .spotlight(rect)
+        case let .image(_, picture): copy.kind = .image(rect, picture)
+        case let .magnifier(source, _): copy.kind = .magnifier(source: source, loupe: rect)
         default: break
         }
+        return copy
+    }
+
+    func withMagnifier(source: CGRect, loupe: CGRect) -> Annotation {
+        var copy = self
+        copy.kind = .magnifier(source: source, loupe: loupe)
         return copy
     }
 
@@ -591,7 +632,8 @@ extension Annotation {
         func p(_ point: CGPoint) -> CGPoint { point.applying(t) }
         func r(_ rect: CGRect) -> CGRect { rect.applying(t).standardized }
         let factor = sqrt(abs(t.a * t.d - t.b * t.c))
-        if abs(factor - 1) > 0.001, tool.sizeKind != .none {
+        // Zoom is a ratio, not a length, so a resize of the screenshot leaves it alone.
+        if abs(factor - 1) > 0.001, tool.sizeKind != .none, tool.sizeKind != .zoom {
             copy.style.size = style.size * factor
             copy.wrapWidth = wrapWidth.map { $0 * factor }
         }
@@ -603,6 +645,8 @@ extension Annotation {
         case let .highlight(points): copy.kind = .highlight(points.map(p))
         case let .redact(rect): copy.kind = .redact(r(rect))
         case let .spotlight(rect): copy.kind = .spotlight(r(rect))
+        case let .image(rect, picture): copy.kind = .image(r(rect), picture.turned(by: t))
+        case let .magnifier(source, loupe): copy.kind = .magnifier(source: r(source), loupe: r(loupe))
         case let .counter(center, number): copy.kind = .counter(center: p(center), number: number)
         case let .pen(points): copy.kind = .pen(points.map(p))
         case let .text(origin, string):
@@ -626,6 +670,8 @@ extension Annotation {
         case .arrow: reach += lineWidth / 2 + lineWidth * style.head.factor * 1.5
         case .line, .pen, .highlight: reach += lineWidth / 2
         case .rectangle, .ellipse: reach += style.fill == .solid ? 0 : lineWidth / 2
+        case .image: reach += max(style.size, 0) / 2
+        case .magnifier: reach += 8
         default: break
         }
         return frame.insetBy(dx: -reach, dy: -reach)
@@ -633,7 +679,7 @@ extension Annotation {
 
     /// Whether the mark takes the canvas past the image's edge. A mark that stays on the image is
     /// cut at its edge, the way it always was, so a box hugging the border adds no transparent
-    /// sliver. Redactions and spotlights work on the image's pixels, so they never leave it.
+    /// sliver. Redactions and spotlights cover what's there, so they never grow the canvas.
     func reachesPast(_ image: CGRect) -> Bool {
         guard !clippedToImage else { return false }
         switch kind {
@@ -647,10 +693,20 @@ extension Annotation {
         annotations.reduce(image) { $1.reachesPast(image) ? $0.union($1.inkBounds) : $0 }
     }
 
+    /// Whether the mark leaves nothing to see underneath: redactions and opaque filled shapes.
+    var hidesWhatIsUnder: Bool {
+        switch kind {
+        case .redact: true
+        case .rectangle, .ellipse: style.fill == .solid && style.opacity > 0.95
+        default: false
+        }
+    }
+
     /// Marks whose whole interior is solid: highlights, redactions, spotlights, and filled shapes.
     var coversArea: Bool {
         switch kind {
-        case .highlight, .redact, .spotlight: true
+        case .highlight, .redact, .spotlight, .image: true
+        case .magnifier: true
         case .rectangle, .ellipse: style.fill != .outline
         default: false
         }
@@ -660,6 +716,13 @@ extension Annotation {
     func hitsOutline(_ p: CGPoint, tolerance: CGFloat) -> Bool {
         var outline = self
         outline.style.fill = .outline
+        if case let .magnifier(source, loupe) = kind {
+            let onLoupe = abs(p.x - loupe.minX) <= tolerance || abs(p.x - loupe.maxX) <= tolerance
+                || abs(p.y - loupe.minY) <= tolerance || abs(p.y - loupe.maxY) <= tolerance
+            let onSource = source.insetBy(dx: -tolerance, dy: -tolerance).contains(p)
+                && !source.insetBy(dx: tolerance, dy: tolerance).contains(p)
+            return (loupe.insetBy(dx: -tolerance, dy: -tolerance).contains(p) && onLoupe) || onSource
+        }
         if let rect = resizableRect, tool != .ellipse {
             outline.kind = .rectangle(rect)
         }
@@ -685,8 +748,12 @@ extension Annotation {
             let radial = hypot(nx, ny)
             let band = reach / (min(r.width, r.height) / 2)
             return filled ? radial <= 1 + band : abs(radial - 1) <= band
-        case .text, .counter, .redact, .spotlight:
+        case .text, .counter, .redact, .spotlight, .image:
             return frame.insetBy(dx: -2, dy: -2).contains(p)
+        case let .magnifier(source, loupe):
+            if loupe.insetBy(dx: -reach, dy: -reach).contains(p) { return true }
+            if source.insetBy(dx: -reach, dy: -reach).contains(p) { return true }
+            return p.distance(toSegment: source.center, loupe.center) <= reach + 2
         case let .pen(points), let .highlight(points):
             guard points.count > 1 else { return points.first.map { $0.distance(to: p) <= reach } ?? false }
             return zip(points, points.dropFirst()).contains { p.distance(toSegment: $0, $1) <= reach }

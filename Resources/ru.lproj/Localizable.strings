@@ -43,6 +43,7 @@
 "Bold" = "Жирный";
 "Bottom left" = "Слева внизу";
 "Bottom right" = "Справа внизу";
+"by %@" = "автор: %@";
 "Cancel" = "Отменить";
 "Capture" = "Съёмка";
 "Capture Area" = "Снять область";
@@ -62,12 +63,14 @@
 "Click a window to get it alone, with clean corners." = "Щёлкните по окну, чтобы снять только его, с чистыми углами.";
 "Click the gesture or thumb button on the picture." = "Щёлкните по кнопке жестов или боковой кнопке на картинке.";
 "Click to capture" = "Щёлкните, чтобы снять";
+"Click to copy text" = "Щёлкните, чтобы скопировать текст";
 "Close" = "Закрыть";
 "Closes without copying" = "Закрывает без копирования";
 "Closing" = "Закрытие";
 "Colour" = "Цвет";
 "Colour: %@" = "Цвет: %@";
 "Copied" = "Скопировано";
+"Copied %@" = "Скопировано: %@";
 "Copied %d line of text" = "Скопирована %d строка текста";
 "Copied %d lines of text" = "Скопировано строк текста: %d";
 "Copied pinned screenshot" = "Закреплённый снимок скопирован";
@@ -105,7 +108,7 @@
 "Downloads in the background, installs when Shotput quits." = "Качает в фоне, ставит при завершении Shotput.";
 "Drag an area. It is on the clipboard when you let go." = "Выделите область. В момент отпускания она уже в буфере обмена.";
 "Drag over any text and it is copied as text." = "Проведите по тексту, и он скопируется как текст.";
-"Drag to capture an area, or click a window. Esc cancels." = "Проведите, чтобы снять область, или щёлкните окно. Esc отменит.";
+"Drag an area, or click a window. Tab switches mode, R keeps a shape, C copies a colour, Esc cancels." = "Выделите область или нажмите на окно. Tab меняет режим, R держит форму, C копирует цвет, Esc отменяет.";
 "Drawing" = "Рисование";
 "Drop to pin" = "Отпустите, чтобы закрепить";
 "Edit" = "Правка";
@@ -123,11 +126,13 @@
 "First few captures" = "Первые снимки";
 "Flip horizontally" = "Отразить по горизонтали";
 "Flip vertically" = "Отразить по вертикали";
+"Follow on X" = "Читать в X";
 "Font" = "Шрифт";
 "Font size" = "Размер шрифта";
 "Format" = "Формат";
 "Freeform" = "Свободно";
 "General" = "Основные";
+"Get %@" = "Загрузить %@";
 "Get Logi Options+" = "Скачать Logi Options+";
 "Get Started" = "Начать";
 "Green" = "Зелёный";
@@ -342,6 +347,7 @@
 "Weekday, Fri" = "День недели, пт";
 "Weekday, Friday" = "День недели, пятница";
 "Welcome to Shotput" = "Добро пожаловать в Shotput";
+"Your agents and your Mac, in the notch. Shotput lives in it." = "Ваши агенты и ваш Mac в вырезе экрана. Shotput живёт в нём.";
 "Your pins live under it. To hide it, keep pins in the notch instead, under Pins." = "Под ним хранится закреплённое. Чтобы скрыть значок, перенесите закреплённое в вырез в разделе «Закреплённые».";
 "White" = "Белый";
 "Width in pixels" = "Ширина в пикселях";
@@ -406,7 +412,6 @@
 "Select files in Finder, press it, and they fly to your pins." = "Выберите файлы в Finder, нажмите сочетание, и они улетят к закреплённым.";
 "Select files to pin first" = "Сначала выберите файлы";
 "Shotput can’t press keys yet" = "Shotput пока не может нажимать клавиши";
-"Shotput’s captures and macOS’s own recorder, in one bar." = "Снимки Shotput и запись экрана macOS на одной панели.";
 "Shotput’s island opens there while you drag, in place of %1$@’s. Turn off %2$@’s file shelf so only one opens." = "Пока вы перетаскиваете, там открывается остров Shotput вместо острова %1$@. Выключите полку файлов в %2$@, чтобы открывался только один.";
 "Start a drag and a card drops out under Shotput’s menu bar icon to take it. Click the icon to see your pins. It stays in the menu bar while pins live there." = "Начните перетаскивать, и под значком Shotput в меню-баре появится карточка, которая примет файл. Нажмите на значок, чтобы увидеть закреплённое. Пока закреплённое хранится там, значок остаётся в меню-баре.";
 "Click the notch, or Shotput’s menu bar icon, to see your pins." = "Нажмите на вырез или на значок Shotput в меню-баре, чтобы увидеть закреплённое.";
@@ -459,7 +464,6 @@
 "Centre" = "По центру";
 "Choose pictures to use as backgrounds" = "Выберите изображения для фона";
 "Custom colour" = "Свой цвет";
-"Gradient" = "Градиент";
 "Gradients" = "Градиенты";
 "Pick a ratio to move the screenshot within it" = "Выберите пропорции, чтобы сдвигать снимок внутри них";
 "Portrait, 4:5" = "Портрет, 4:5";
@@ -580,3 +584,105 @@
 "Recent colours" = "Недавние цвета";
 "Send Backward" = "Переместить назад";
 "Send to Back" = "На задний план";
+
+/* Timer, QR codes and file paths */
+"Shotput’s captures and macOS’s own recorder, in one bar." = "Снимки Shotput и запись экрана macOS на одной панели.";
+"Record an area with macOS" = "Записать область средствами macOS";
+"Record the screen with macOS" = "Записать экран средствами macOS";
+"That display has gone" = "Этот дисплей отключён";
+"Capturing soon" = "Скоро снимок";
+"Copied what the code says" = "Содержимое кода скопировано";
+"Leave out desktop icons" = "Не снимать значки рабочего стола";
+"The wallpaper shows clean. Your desktop itself doesn’t change." = "На снимке будут чистые обои. Сам рабочий стол не меняется.";
+"Timer" = "Таймер";
+"For Capture area after a timer" = "Для съёмки области по таймеру";
+"Copy the file’s path too" = "Копировать и путь к файлу";
+"Terminals paste the path, and image apps paste the picture. Some chat apps paste both." = "Терминал вставит путь, а графические приложения — изображение. Некоторые чаты вставят и то и другое.";
+"Copied the file’s path" = "Путь к файлу скопирован";
+"Save and Copy Path" = "Сохранить и скопировать путь";
+"Any shape" = "Любая форма";
+"Capture a scrolling area" = "Снять область с прокруткой";
+"Capture a window" = "Снять окно";
+"Capture an area" = "Снять область";
+"Capture area after a timer" = "Снять область по таймеру";
+"Capture history" = "История снимков";
+"Capture the screen" = "Снять экран";
+"Click to start scrolling" = "Нажмите, чтобы начать прокрутку";
+"Click to start the timer" = "Нажмите, чтобы запустить таймер";
+"Every recent capture, ready to copy, drag or annotate again." = "Все недавние снимки: их можно снова скопировать, перетащить или разметить.";
+"Pick an area and scroll it. The whole page comes out as one image." = "Выберите область и прокрутите её. Вся страница станет одним изображением.";
+"Pick an area, get a menu or hover ready, and it’s captured after the count." = "Выберите область, откройте меню или наведите указатель, и снимок сделается после отсчёта.";
+"Scrolling" = "Прокрутка";
+
+/* Scrolling captures */
+"%@ px" = "%@ пкс";
+"Starting capture…" = "Подготовка…";
+"Scroll to capture" = "Прокрутите";
+"Scroll slower" = "Медленнее";
+"Done (Return)" = "Готово (↩)";
+"Cancel (Esc)" = "Отменить (Esc)";
+"The display changed during scrolling capture." = "Конфигурация экранов изменилась во время захвата.";
+"Scrolling capture stopped." = "Захват с прокруткой остановлен.";
+"Scrolling capture couldn’t start." = "Не удалось начать захват с прокруткой.";
+"There’s no scrolling image yet." = "Снимок с прокруткой ещё не готов.";
+
+
+/* Capture history */
+"%d captures, %@" = "%d снимков, %@";
+"%d hr ago" = "%d ч назад";
+"%d min ago" = "%d мин назад";
+"%d selected" = "Выбрано: %d";
+"1 capture, %@" = "1 снимок, %@";
+"1 day" = "1 день";
+"1 month" = "1 месяц";
+"1 week" = "1 неделя";
+"Annotate  ⌘↩" = "Разметить  ⌘↩";
+"Capture History" = "История снимков";
+"Capture preview" = "Просмотр снимка";
+"Clear History" = "Очистить историю";
+"Clear capture history?" = "Очистить историю снимков?";
+"Clear…" = "Очистить…";
+"Copy  ⌘C" = "Скопировать  ⌘C";
+"Float  ⌘F" = "Поверх окон  ⌘F";
+"Forever" = "Бессрочно";
+"History stays on this Mac." = "История хранится на этом Mac.";
+"Just now" = "Только что";
+"Keep for" = "Хранить";
+"Keep recent captures" = "Хранить недавние снимки";
+"No captures match" = "Нет подходящих снимков";
+"No captures yet" = "Снимков пока нет";
+"Nothing kept" = "Ничего не хранится";
+"Pin  ⌘P" = "Закрепить  ⌘P";
+"Press the capture history shortcut to get a recent capture back. Nothing is sent anywhere." = "Нажмите сочетание истории снимков, чтобы вернуть недавний снимок. Ничего никуда не отправляется.";
+"Reads text on this Mac so a capture can be found by what it says." = "Текст читается на этом Mac, чтобы снимок можно было найти по словам на нём.";
+"Space Preview" = "Пробел — просмотр";
+"↩ Copy" = "↩ Скопировать";
+"↩ copies, ⌘↩ annotates, Space previews" = "↩ копирует, ⌘↩ размечает, пробел показывает";
+"⌘↩ Annotate" = "⌘↩ Разметить";
+"Search captures" = "Искать снимки";
+"Search text in captures" = "Искать текст на снимках";
+"Take a screenshot and it will show up here." = "Сделайте снимок, и он появится здесь.";
+"This removes %@ from this Mac." = "Это удалит %@ с этого Mac.";
+"This removes every capture kept on this Mac." = "Это удалит все снимки, которые хранятся на этом Mac.";
+"Try an app name, a day, or words from the capture." = "Попробуйте имя приложения, день или слова со снимка.";
+"Turn Off and Delete" = "Выключить и удалить";
+"Turn off capture history?" = "Выключить историю снимков?";
+"Type to search captures" = "Начните печатать, чтобы найти снимок";
+"Yesterday" = "Вчера";
+"today" = "сегодня";
+"yesterday" = "вчера";
+
+/* Smart redaction, added images and the magnifier */
+"Add Image…" = "Добавить изображение…";
+"Circle" = "Круг";
+"Cover secrets: finds sensitive text and covers it. A helper, not a guarantee." = "Закрыть секреты: находит чувствительный текст и закрывает его. Это помощник, а не гарантия.";
+"Cover Secrets" = "Закрыть секреты";
+"Covered %d items. This is a helper, not a guarantee." = "Закрыто объектов: %d. Это помощник, а не гарантия.";
+"Covered 1 item. This is a helper, not a guarantee." = "Закрыт 1 объект. Это помощник, а не гарантия.";
+"Image" = "Изображение";
+"Loupe" = "Лупа";
+"Loupe shape" = "Форма лупы";
+"Magnifier" = "Лупа";
+"Nothing sensitive found. This is a helper, not a guarantee." = "Ничего чувствительного не найдено. Это помощник, а не гарантия.";
+"Rounded rectangle" = "Скруглённый прямоугольник";
+"Zoom" = "Масштаб";

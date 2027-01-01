@@ -18,6 +18,12 @@ public enum ImageCoding {
             kCGImagePropertyDPIHeight: dpi,
         ]
         if let quality { properties[kCGImageDestinationLossyCompressionQuality] = quality }
+        if type == .png {
+            // Neighbouring pixels compress well without scoring every PNG filter on every row.
+            properties[kCGImagePropertyPNGDictionary] = [
+                kCGImagePropertyPNGCompressionFilter: IMAGEIO_PNG_FILTER_SUB | IMAGEIO_PNG_FILTER_UP,
+            ]
+        }
         var source = image
         // JPEG has no alpha. Flatten onto white so transparent window corners do not turn black.
         if type == .jpeg, image.alphaInfo != .none, image.alphaInfo != .noneSkipLast, image.alphaInfo != .noneSkipFirst,

@@ -26,6 +26,8 @@ struct StyleControls: View {
                 slider(L("Strength"), value: \.size, range: 3 ... 32, coalesce: "strength")
             case .spotlight:
                 slider(L("Dim"), value: \.opacity, range: 0.15 ... 0.85, coalesce: "dim")
+            case .magnifier:
+                slider(L("Zoom"), value: \.size, range: 1.5 ... 4, coalesce: "zoom")
             default:
                 if !tool.sizeKind.presets.isEmpty { sizeMenu }
             }
@@ -35,6 +37,8 @@ struct StyleControls: View {
             case .line: lineMenu
             case .text: fontMenu; textStyleMenu
             case .counter: counterMenu
+            case .magnifier: magnifierMenu
+            case .image: imageMenu
             default: EmptyView()
             }
             if ![.select, .redact, .spotlight].contains(tool) { optionsMenu }
@@ -47,7 +51,7 @@ struct StyleControls: View {
     }
 
     private var showsColor: Bool {
-        tool.supportsColor && !(tool == .redact && style.redaction != .blackout)
+        tool.supportsColor && !(tool == .redact && style.redaction != .blackout) && !(tool == .image && style.size < 0.4)
     }
 
     private func binding<T>(_ path: WritableKeyPath<MarkStyle, T>, coalesce: String? = nil) -> Binding<T> {
@@ -84,6 +88,7 @@ struct StyleControls: View {
         switch tool.sizeKind {
         case .font: L("Font size")
         case .counter: L("Size")
+        case .zoom: L("Zoom")
         default: L("Line width")
         }
     }
@@ -211,6 +216,36 @@ struct StyleControls: View {
         }
         .toolbarMenu()
         .help(L("Step number style"))
+    }
+
+    private var magnifierMenu: some View {
+        Menu {
+            Picker(L("Loupe"), selection: binding(\.magnifierCircle)) {
+                Text(L("Circle")).tag(true)
+                Text(L("Rounded rectangle")).tag(false)
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Image(systemName: style.magnifierCircle ? "circle" : "rectangle")
+        }
+        .toolbarMenu()
+        .help(L("Loupe shape"))
+    }
+
+    private var imageMenu: some View {
+        Menu {
+            Picker(L("Corners"), selection: binding(\.cornerRadius)) {
+                Text(L("Square corners")).tag(CGFloat(0))
+                Text(L("Slightly rounded")).tag(CGFloat(4))
+                Text(L("Rounded corners")).tag(CGFloat(8))
+                Text(L("Very rounded")).tag(CGFloat(16))
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Image(systemName: "square")
+        }
+        .toolbarMenu()
+        .help(L("Shape style"))
     }
 
     private var optionsMenu: some View {

@@ -9,6 +9,8 @@ public final class AnnotationRenderer {
         let base: ObjectIdentifier
         let mode: RedactMode
         let size: CGFloat
+        /// Added pictures under the redaction, whose pixels it covers too.
+        let pictures: [Annotation]
     }
 
     private var redactionCache: [UUID: (key: RedactionKey, image: CGImage)] = [:]
@@ -61,14 +63,22 @@ public final class AnnotationRenderer {
             let live = Set(annotations.lazy.map(\.id))
             redactionCache = redactionCache.filter { live.contains($0.key) }
         }
-        for annotation in annotations {
+        for (index, annotation) in annotations.enumerated() {
             if case .spotlight = annotation.kind {
                 if !dimmed { drawSpotlights(spotlights, bounds: bounds, ctx) }
                 dimmed = true
                 continue
             }
+            if case let .redact(rect) = annotation.kind {
+                drawRedaction(rect, annotation, over: strokes + annotations[..<index], base: base, scale: scale, zoom, ctx)
+                continue
+            }
             clipped(to: annotation.reachesPast(bounds) ? nil : bounds, ctx) {
-                draw(annotation, base: base, scale: scale, zoom: zoom, in: ctx)
+                if case .magnifier = annotation.kind {
+                    drawMagnifier(annotation, among: annotations, base: base, scale: scale, zoom: zoom, in: ctx)
+                } else {
+                    draw(annotation, base: base, scale: scale, zoom: zoom, in: ctx)
+                }
             }
         }
         NSGraphicsContext.restoreGraphicsState()
@@ -110,23 +120,135 @@ public final class AnnotationRenderer {
             shape(CGPath(ellipseIn: rect, transform: nil), a, zoom, ctx)
         case let .pen(points):
             stroke(Self.smoothPath(through: points), a, zoom, ctx)
-        case .highlight:
+        case .highlight, .redact:
             break
-        case let .redact(rect):
-            drawRedaction(rect, a, base: base, scale: scale, zoom, ctx)
         case let .counter(center, number):
             drawCounter(center: center, number: number, a, zoom, ctx)
         case let .text(origin, string):
             drawText(origin: origin, string: string, a, zoom, ctx)
         case .spotlight:
             break
+        case let .image(rect, picture):
+            drawPicture(rect, picture, a, zoom, ctx)
+        case .magnifier:
+            break
         }
+    }
+
+    /// An added picture, clipped to its corners, with an optional border in the mark's colour.
+    private func drawPicture(_ rect: CGRect, _ picture: MarkImage, _ a: Annotation, _ zoom: CGFloat, _ ctx: CGContext) {
+        guard rect.width >= 1, rect.height >= 1 else { return }
+        let radius = min(max(a.style.cornerRadius, 0), min(rect.width, rect.height) / 2)
+        let path = CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
+        layer(a, zoom, ctx, bounds: rect) {
+            ctx.saveGState()
+            ctx.addPath(path)
+            ctx.clip()
+            ctx.interpolationQuality = .high
+            Self.drawImage(picture.cgImage, in: rect, ctx)
+            ctx.restoreGState()
+            if a.style.size > 0.4 {
+                ctx.addPath(path)
+                ctx.setStrokeColor(a.color.halo)
+                ctx.setLineWidth(a.style.size + Self.haloWidth * 2)
+                ctx.strokePath()
+                ctx.addPath(path)
+                ctx.setStrokeColor(a.color.cgColor)
+                ctx.setLineWidth(a.style.size)
+                ctx.strokePath()
+            }
+        }
+    }
+
+    /// Loupe of the source, always sampled from the screenshot after every redaction, whatever
+    /// order the marks were made in. The loupe must never show a secret a redact covers.
+    private func drawMagnifier(
+        _ a: Annotation, among annotations: [Annotation], base: CGImage, scale: CGFloat, zoom: CGFloat, in ctx: CGContext
+    ) {
+        guard case let .magnifier(source, loupe) = a.kind, source.width >= 1, source.height >= 1,
+              loupe.width >= 1, loupe.height >= 1 else { return }
+        let circle = a.style.magnifierCircle
+        let loupePath = magnifierPath(loupe, circle: circle, radius: a.style.cornerRadius)
+        let sourcePath = magnifierPath(source, circle: circle, radius: a.style.cornerRadius)
+
+        // Connector first, so the loupe sits on top of it.
+        ctx.saveGState()
+        ctx.setStrokeColor(a.color.nsColor.withAlphaComponent(0.7).cgColor)
+        ctx.setLineWidth(max(1, 1.1))
+        ctx.move(to: source.center)
+        ctx.addLine(to: loupe.center)
+        ctx.strokePath()
+        ctx.restoreGState()
+
+        ctx.saveGState()
+        ctx.addPath(sourcePath)
+        ctx.setStrokeColor(a.color.nsColor.withAlphaComponent(0.55).cgColor)
+        ctx.setLineWidth(1)
+        ctx.strokePath()
+        ctx.restoreGState()
+
+        guard let sample = magnifiedSample(source: source, among: annotations, base: base, scale: scale) else { return }
+        layer(a, zoom, ctx, bounds: loupe) {
+            ctx.saveGState()
+            ctx.addPath(loupePath)
+            ctx.clip()
+            // Nearest keeps screenshot text sharp at 2x and above.
+            ctx.interpolationQuality = .none
+            Self.drawImage(sample, in: loupe, ctx)
+            ctx.restoreGState()
+            ctx.addPath(loupePath)
+            ctx.setStrokeColor(a.color.halo)
+            ctx.setLineWidth(1.6 + Self.haloWidth)
+            ctx.strokePath()
+            ctx.addPath(loupePath)
+            ctx.setStrokeColor(a.color.cgColor)
+            ctx.setLineWidth(1.6)
+            ctx.strokePath()
+        }
+    }
+
+    private func magnifierPath(_ rect: CGRect, circle: Bool, radius: CGFloat) -> CGPath {
+        if circle {
+            let side = min(rect.width, rect.height)
+            let square = CGRect(x: rect.midX - side / 2, y: rect.midY - side / 2, width: side, height: side)
+            return CGPath(ellipseIn: square, transform: nil)
+        }
+        let r = min(max(radius, 0), min(rect.width, rect.height) / 2)
+        return CGPath(roundedRect: rect, cornerWidth: r, cornerHeight: r, transform: nil)
+    }
+
+    /// The screenshot and added pictures with every redact applied, even redacts that sit under
+    /// the magnifier or under a picture.
+    private func magnifiedSample(source: CGRect, among annotations: [Annotation], base: CGImage, scale: CGFloat) -> CGImage? {
+        let image = CGRect(x: 0, y: 0, width: CGFloat(base.width) / scale, height: CGFloat(base.height) / scale)
+        let pictures = annotations.filter { $0.tool == .image }
+        let area = source.intersection(Annotation.canvas(image: image, annotations: pictures))
+        guard area.width >= 1, area.height >= 1 else { return nil }
+        let pixels = CGRect(
+            x: area.minX * scale, y: area.minY * scale, width: area.width * scale, height: area.height * scale
+        ).integral
+        guard pixels.width >= 1, pixels.height >= 1,
+              let ctx = CGContext(
+                data: nil, width: Int(pixels.width), height: Int(pixels.height), bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else { return nil }
+        ctx.translateBy(x: 0, y: pixels.height)
+        ctx.scaleBy(x: scale, y: -scale)
+        ctx.translateBy(x: -area.minX, y: -area.minY)
+        drawUnderlay(area, pictures: pictures, base: base, scale: scale, ctx)
+        for (index, annotation) in annotations.enumerated() {
+            guard case let .redact(rect) = annotation.kind, rect.intersects(area) else { continue }
+            // A picture placed over the redaction is sampled too, so it's covered as well.
+            let above = annotations[index...].filter { $0.tool == .image }
+            drawRedaction(rect, annotation, over: annotations[..<index] + above, base: base, scale: scale, 1, ctx)
+        }
+        return ctx.makeImage()
     }
 
     private static let haloWidth: CGFloat = 1.25
 
     /// Draws one mark as a unit: its opacity applies to the whole, and its shadow falls once.
-    private func layer(_ a: Annotation, _ zoom: CGFloat, _ ctx: CGContext, _ body: () -> Void) {
+    private func layer(_ a: Annotation, _ zoom: CGFloat, _ ctx: CGContext, bounds: CGRect, _ body: () -> Void) {
         ctx.saveGState()
         ctx.setAlpha(min(max(a.style.opacity, 0.05), 1))
         if a.style.shadow {
@@ -136,7 +258,10 @@ public final class AnnotationRenderer {
                 color: NSColor.black.withAlphaComponent(0.28).cgColor
             )
         }
-        ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+        // A full-screen layer for every shadow costs more than drawing the mark itself.
+        // Leave room for the stroke, halo, four blur radii and a couple of device pixels.
+        let pad = a.lineWidth / 2 + Self.haloWidth + 16 + 2 / zoom
+        ctx.beginTransparencyLayer(in: bounds.insetBy(dx: -pad, dy: -pad), auxiliaryInfo: nil)
         body()
         ctx.endTransparencyLayer()
         ctx.restoreGState()
@@ -167,7 +292,8 @@ public final class AnnotationRenderer {
             }()
             ctx.saveGState()
             ctx.setAlpha(min(max(a.style.opacity, 0.05), 1))
-            ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+            let pad = a.style.size / 2 + 2
+            ctx.beginTransparencyLayer(in: path.boundingBox.insetBy(dx: -pad, dy: -pad), auxiliaryInfo: nil)
             ctx.addPath(path)
             ctx.setLineWidth(a.style.size)
             ctx.setLineCap(.round)
@@ -201,7 +327,7 @@ public final class AnnotationRenderer {
 
     private func stroke(_ path: CGPath, _ a: Annotation, _ zoom: CGFloat, _ ctx: CGContext) {
         let width = a.lineWidth
-        layer(a, zoom, ctx) {
+        layer(a, zoom, ctx, bounds: path.boundingBox) {
             dash(a, width, ctx)
             ctx.addPath(path)
             ctx.setStrokeColor(a.color.halo)
@@ -218,7 +344,7 @@ public final class AnnotationRenderer {
     /// Rectangles and ellipses: outline, solid fill, or a tinted, striped or dotted fill inside a border.
     private func shape(_ path: CGPath, _ a: Annotation, _ zoom: CGFloat, _ ctx: CGContext) {
         let width = a.lineWidth
-        layer(a, zoom, ctx) {
+        layer(a, zoom, ctx, bounds: path.boundingBox) {
             switch a.style.fill {
             case .solid:
                 ctx.addPath(path)
@@ -428,7 +554,8 @@ public final class AnnotationRenderer {
         var heads = [head(at: ends.to, from: a.bend ?? ends.from)]
         if double { heads.append(head(at: ends.from, from: a.bend ?? ends.to)) }
 
-        layer(a, zoom, ctx) {
+        let bounds = heads.reduce(shaft.boundingBox) { $0.union($1.boundingBox) }
+        layer(a, zoom, ctx, bounds: bounds) {
             for (color, extra) in [(a.color.halo, Self.haloWidth * 2), (a.color.cgColor, CGFloat(0))] {
                 ctx.saveGState()
                 dash(a, w, ctx)
@@ -449,7 +576,7 @@ public final class AnnotationRenderer {
     }
 
     private func fillOutline(_ path: CGPath, rounding: CGFloat, _ a: Annotation, _ zoom: CGFloat, _ ctx: CGContext) {
-        layer(a, zoom, ctx) {
+        layer(a, zoom, ctx, bounds: path.boundingBox) {
             ctx.addPath(path)
             ctx.setFillColor(a.color.halo)
             ctx.setStrokeColor(a.color.halo)
@@ -482,7 +609,8 @@ public final class AnnotationRenderer {
             .foregroundColor: glyph,
         ])
         let size = label.size()
-        layer(a, zoom, ctx) {
+        let origin = CGPoint(x: center.x - size.width / 2, y: center.y - size.height / 2)
+        layer(a, zoom, ctx, bounds: disc.union(CGRect(origin: origin, size: size))) {
             ctx.addPath(outline(disc.insetBy(dx: -Self.haloWidth - 0.5, dy: -Self.haloWidth - 0.5)))
             ctx.setFillColor(a.color.halo)
             ctx.fillPath()
@@ -499,7 +627,7 @@ public final class AnnotationRenderer {
                 ctx.setFillColor(a.color.cgColor)
                 ctx.fillPath()
             }
-            label.draw(at: CGPoint(x: center.x - size.width / 2, y: center.y - size.height / 2))
+            label.draw(at: origin)
         }
     }
 
@@ -512,7 +640,8 @@ public final class AnnotationRenderer {
         let options: NSString.DrawingOptions = [.usesLineFragmentOrigin]
         let size = max(a.style.size, 4)
 
-        layer(a, zoom, ctx) {
+        // Leave space for glyphs that overhang the text frame.
+        layer(a, zoom, ctx, bounds: frame.insetBy(dx: -size, dy: -size)) {
             switch a.style.text {
             case .pill:
                 let radius = min(frame.height / 2, size * 0.45)
@@ -565,38 +694,136 @@ public final class AnnotationRenderer {
 
     // MARK: Redaction
 
-    private func drawRedaction(_ rect: CGRect, _ a: Annotation, base: CGImage, scale: CGFloat, _ zoom: CGFloat, _ ctx: CGContext) {
+    /// Covers the screenshot and every mark under the redaction, past the screenshot's edge too.
+    private func drawRedaction(
+        _ rect: CGRect, _ a: Annotation, over below: [Annotation], base: CGImage, scale: CGFloat, _ zoom: CGFloat, _ ctx: CGContext
+    ) {
         let image = CGRect(x: 0, y: 0, width: CGFloat(base.width) / scale, height: CGFloat(base.height) / scale)
-        let area = rect.intersection(image)
+        let area = rect.intersection(Annotation.canvas(image: image, annotations: below))
         guard area.width >= 1, area.height >= 1 else { return }
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        ctx.clip(to: area)
+        // A see-through cover hides nothing, whatever opacity the mark was given along with others.
+        var a = a
+        a.style.opacity = 1
         if a.style.redaction == .blackout {
             let radius = min(2, min(area.width, area.height) / 2)
-            layer(a, zoom, ctx) {
+            layer(a, zoom, ctx, bounds: area) {
                 ctx.addPath(CGPath(roundedRect: area, cornerWidth: radius, cornerHeight: radius, transform: nil))
                 ctx.setFillColor(a.color.cgColor)
                 ctx.fillPath()
             }
             return
         }
-        guard let covered = redacted(area, a, base: base, scale: scale) else { return }
-        ctx.saveGState()
+        let pictures = below.filter { $0.tool == .image && $0.inkBounds.intersects(area) }
+        guard let covered = redacted(area, a, pictures: pictures, inside: image.contains(area), base: base, scale: scale) else {
+            // Better a plain block than the secret.
+            ctx.setFillColor(.black)
+            ctx.fill(area)
+            return
+        }
         ctx.interpolationQuality = a.style.redaction == .pixelate ? .none : .high
         Self.drawImage(covered, in: area, ctx)
-        ctx.restoreGState()
+    }
+
+    /// The screenshot with added pictures on it, as far as `area` goes.
+    private func drawUnderlay(_ area: CGRect, pictures: [Annotation], base: CGImage, scale: CGFloat, _ ctx: CGContext) {
+        let image = CGRect(x: 0, y: 0, width: CGFloat(base.width) / scale, height: CGFloat(base.height) / scale)
+        let visible = area.intersection(image)
+        if !visible.isEmpty {
+            let pixels = CGRect(
+                x: visible.minX * scale, y: visible.minY * scale, width: visible.width * scale, height: visible.height * scale
+            ).integral
+            if let crop = base.cropping(to: pixels) {
+                Self.drawImage(crop, in: CGRect(
+                    x: pixels.minX / scale, y: pixels.minY / scale, width: CGFloat(crop.width) / scale, height: CGFloat(crop.height) / scale
+                ), ctx)
+            }
+        }
+        for picture in pictures {
+            guard case let .image(rect, content) = picture.kind else { continue }
+            clipped(to: picture.reachesPast(image) ? nil : image, ctx) {
+                drawPicture(rect, content, picture, scale, ctx)
+            }
+        }
+    }
+
+    /// The pixels a redaction over added pictures, or past the screenshot's edge, has to cover.
+    private func underlay(_ area: CGRect, pictures: [Annotation], base: CGImage, scale: CGFloat) -> CGImage? {
+        let width = Int((area.width * scale).rounded(.up)), height = Int((area.height * scale).rounded(.up))
+        guard width > 0, height > 0, let ctx = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        // Opaque all over, or the cover would be see-through next to an empty part of the canvas.
+        ctx.setFillColor(.white)
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        ctx.translateBy(x: 0, y: CGFloat(height))
+        ctx.scaleBy(x: CGFloat(width) / area.width, y: -CGFloat(height) / area.height)
+        ctx.translateBy(x: -area.minX, y: -area.minY)
+        drawUnderlay(area, pictures: pictures, base: base, scale: scale, ctx)
+        return ctx.makeImage()
+    }
+
+    /// The marks as they may leave the editor on their own. An added picture carries its whole
+    /// bitmap, so whatever is covered or cropped off in the editor is covered in that bitmap too,
+    /// and text under a cover is left out.
+    func withoutHiddenContent(_ marks: [Annotation], among all: [Annotation], base: CGImage, scale: CGFloat) -> [Annotation] {
+        let image = CGRect(x: 0, y: 0, width: CGFloat(base.width) / scale, height: CGFloat(base.height) / scale)
+        return marks.compactMap { mark in
+            guard let index = all.firstIndex(where: { $0.id == mark.id }) else { return mark }
+            let covers = all.indices.dropFirst(index + 1).filter { all[$0].hidesWhatIsUnder && all[$0].frame.intersects(mark.frame) }
+            if case .text = mark.kind {
+                return covers.contains { all[$0].tool != .ellipse && all[$0].frame.contains(mark.frame) } ? nil : mark
+            }
+            guard case let .image(rect, picture) = mark.kind, rect.width > 0, rect.height > 0 else { return mark }
+            let cut = mark.clippedToImage && !image.contains(rect)
+            guard cut || !covers.isEmpty else { return mark }
+
+            let source = picture.cgImage
+            guard let ctx = CGContext(
+                data: nil, width: source.width, height: source.height, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return nil }
+            let zoom = CGFloat(source.width) / rect.width
+            ctx.translateBy(x: 0, y: CGFloat(source.height))
+            ctx.scaleBy(x: zoom, y: -CGFloat(source.height) / rect.height)
+            ctx.translateBy(x: -rect.minX, y: -rect.minY)
+            if cut { ctx.clip(to: image) }
+            Self.drawImage(source, in: rect, ctx)
+            for index in covers {
+                if case let .redact(area) = all[index].kind {
+                    drawRedaction(area, all[index], over: Array(all[..<index]), base: base, scale: scale, zoom, ctx)
+                } else {
+                    draw(all[index], base: base, scale: scale, zoom: zoom, in: ctx)
+                }
+            }
+            guard let baked = ctx.makeImage() else { return nil }
+            var copy = mark
+            copy.kind = .image(rect, MarkImage(baked))
+            return copy
+        }
     }
 
     /// The area made unreadable. Pixelate averages it into coarse cells, each the mean of what it
     /// covers, so text turns into grey blocks too coarse to read back. Secure blur pixelates first
     /// and then blurs, so nothing of the original survives under the softening. Smooth blur is a
     /// plain gaussian, which looks nicer and suits faces and photos more than text.
-    private func redacted(_ area: CGRect, _ a: Annotation, base: CGImage, scale: CGFloat) -> CGImage? {
-        let key = RedactionKey(rect: area, base: ObjectIdentifier(base), mode: a.style.redaction, size: a.style.size)
+    private func redacted(
+        _ area: CGRect, _ a: Annotation, pictures: [Annotation], inside: Bool, base: CGImage, scale: CGFloat
+    ) -> CGImage? {
+        let key = RedactionKey(
+            rect: area, base: ObjectIdentifier(base), mode: a.style.redaction, size: a.style.size, pictures: pictures
+        )
         if let cached = redactionCache[a.id], cached.key == key { return cached.image }
 
         let pixels = CGRect(
             x: area.minX * scale, y: area.minY * scale, width: area.width * scale, height: area.height * scale
         ).integral
-        guard let region = base.cropping(to: pixels) else { return nil }
+        guard let region = pictures.isEmpty && inside
+            ? base.cropping(to: pixels)
+            : underlay(area, pictures: pictures, base: base, scale: scale) else { return nil }
         let strength = max(a.style.size, 2)
         let result: CGImage?
         switch a.style.redaction {

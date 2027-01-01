@@ -70,10 +70,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         ScreenCapturer.warmUp()
         NotchDrop.shared.start()
         FinderBridge.shared.start()
+        CaptureHistory.shared.start()
         Updates.shared.start()
-        if Settings.shared.screenshotFolder != nil { MacScreenshotWatcher.shared.start() }
         // Also gives macOS its thumbnail back where an earlier Shotput left it off and shouldn't have.
-        MacScreenshotWatcher.shared.syncThumbnail()
+        if !MacScreenshotWatcher.shared.start() { MacScreenshotWatcher.shared.syncThumbnail() }
         NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
             .sink { _ in MacScreenshotWatcher.shared.syncThumbnail() }
             .store(in: &subscriptions)
@@ -139,6 +139,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         case "last": HotAction.annotateLast.perform()
         case "text": HotAction.text.perform()
         case "clipboard": HotAction.annotateClipboard.perform()
+        case "scroll": HotAction.scroll.perform()
+        case "timer": HotAction.timer.perform()
+        case "history": HotAction.history.perform()
         case "bar": HotAction.toolbar.perform()
         case "settings": showSettings(nil)
         default: break
@@ -167,8 +170,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         add(.window, #selector(captureWindow))
         add(.screen, #selector(captureScreen))
         add(.repeatArea, #selector(repeatArea))
+        add(.timer, #selector(captureAfterTimer))
+        add(.scroll, #selector(captureScrolling))
         add(.text, #selector(copyText))
         menu.addItem(.separator())
+        add(.history, #selector(showHistory))
         add(.annotateLast, #selector(annotateLast))
         add(.annotateClipboard, #selector(annotateClipboard))
         let float = menu.addItem(withTitle: L("Float Last Capture"), action: #selector(floatLast), keyEquivalent: "")
@@ -221,6 +227,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     @objc private func captureAreaAndAnnotate() { HotAction.areaAnnotate.perform() }
     @objc private func captureWindow() { HotAction.window.perform() }
     @objc private func captureScreen() { HotAction.screen.perform() }
+    @objc private func captureAfterTimer() { HotAction.timer.perform() }
+    @objc private func captureScrolling() { HotAction.scroll.perform() }
+    @objc private func showHistory() { HotAction.history.perform() }
     @objc private func annotateLast() { HotAction.annotateLast.perform() }
     @objc private func repeatArea() { HotAction.repeatArea.perform() }
     @objc private func copyText() { HotAction.text.perform() }
@@ -305,6 +314,7 @@ enum MainMenu {
         }
         submenu(L("File")) { menu in
             item(menu, L("Save…"), #selector(EditorWindowController.saveDocument(_:)), "s")
+            item(menu, L("Add Image…"), #selector(EditorWindowController.addImage(_:)), "")
             item(menu, L("Close"), #selector(NSWindow.performClose(_:)), "w")
         }
         submenu(L("Edit")) { menu in
@@ -314,6 +324,7 @@ enum MainMenu {
             item(menu, L("Cut"), #selector(NSText.cut(_:)), "x")
             item(menu, L("Copy"), #selector(NSText.copy(_:)), "c")
             item(menu, L("Paste"), #selector(NSText.paste(_:)), "v")
+            item(menu, L("Cover Secrets"), #selector(EditorWindowController.coverSecrets(_:)), "b", [.command, .shift])
             item(menu, L("Delete"), #selector(NSText.delete(_:)), "")
             item(menu, L("Duplicate"), #selector(CanvasView.duplicate(_:)), "d")
             item(menu, L("Select All"), #selector(NSText.selectAll(_:)), "a")

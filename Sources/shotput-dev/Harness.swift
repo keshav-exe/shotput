@@ -2,6 +2,8 @@
 // overlay. Nothing here is ordered on screen. Views are driven with synthetic mouse events and
 // rendered straight into bitmaps.
 import AppKit
+import CoreImage
+import SwiftUI
 @testable import ShotputKit
 
 private var failures = 0
@@ -276,6 +278,27 @@ func editorHarness(to path: String) {
     model.setTool(.filledRectangle)
     drag(canvas, from: CGPoint(x: 500, y: 20), to: CGPoint(x: 600, y: 40))
     expect(model.annotations.last?.tool == .filledRectangle, "the filled rectangle tool draws a solid box")
+    let beforeFills = Set(model.annotations.map(\.id))
+    // The mark just drawn is still selected: its fill and the next shape's have to agree.
+    model.setStyle { $0.fill = .outline }
+    expect(model.selected?.style.fill == .outline && model.tool == .rectangle, "outlining a solid box moves on to the rectangle tool")
+    model.setTool(.rectangle)
+    model.setStyle { $0.fill = .outline }
+    drag(canvas, from: CGPoint(x: 505, y: 50), to: CGPoint(x: 590, y: 62))
+    model.setStyle { $0.fill = .solid }
+    model.setStyle { $0.fill = .outline }
+    drag(canvas, from: CGPoint(x: 505, y: 74), to: CGPoint(x: 590, y: 88))
+    expect(model.annotations.last?.style.fill == .outline, "after solid and back to outline, the next box is an outline")
+    model.setTool(.rectangle)
+    drag(canvas, from: CGPoint(x: 505, y: 100), to: CGPoint(x: 590, y: 114))
+    expect(model.annotations.last?.style.fill == .outline, "and so is one drawn after picking the tool again")
+    model.selectedID = nil
+    model.setStyle { $0.fill = .solid }
+    expect(model.tool == .filledRectangle, "picking a solid fill picks the filled rectangle tool")
+    model.setTool(.rectangle)
+    expect(model.style.fill != .solid, "the rectangle tool never holds a solid fill")
+    expect(model.annotations.count == beforeFills.count + 3, "each of those drags drew a box")
+    model.perform { $0.removeAll { !beforeFills.contains($0.id) } }
     model.setTool(.spotlight)
     drag(canvas, from: CGPoint(x: 496, y: 310), to: CGPoint(x: 612, y: 352))
     expect(model.annotations.last?.tool == .spotlight, "the spotlight tool lights an area")
@@ -314,6 +337,70 @@ func editorHarness(to path: String) {
     expect(abs(model.annotations[0].endpoints!.from.x - (arrowStart.x - 150)) < 0.01, "crop moves marks with it")
     model.undo()
     expect(model.size == CGSize(width: 620, height: 360), "undo restores the uncropped image")
+
+    // What the pointer says, and the other ways to shape the box.
+    model.beginCrop()
+    model.snapsToEdges = false
+    expect(canvas.pointer(at: CGPoint(x: 300, y: 180)) == .crosshair, "with nothing cropped, a drag inside draws the box")
+    drag(canvas, from: CGPoint(x: 100, y: 100), to: CGPoint(x: 400, y: 300))
+    let box = CGRect(x: 100, y: 100, width: 300, height: 200)
+    expect(model.crop?.rect == box, "and it does, got \(model.crop?.rect ?? .zero)")
+    for (point, wanted, name) in [
+        (CGPoint(x: 100, y: 100), .resize(x: -1, y: -1), "top left"), (CGPoint(x: 400, y: 100), .resize(x: 1, y: -1), "top right"),
+        (CGPoint(x: 400, y: 300), .resize(x: 1, y: 1), "bottom right"), (CGPoint(x: 100, y: 300), .resize(x: -1, y: 1), "bottom left"),
+        (CGPoint(x: 180, y: 101), .resize(x: 0, y: -1), "top side, off its bar"), (CGPoint(x: 399, y: 240), .resize(x: 1, y: 0), "right side"),
+        (CGPoint(x: 250, y: 200), .openHand, "middle"), (CGPoint(x: 500, y: 200), .crosshair, "outside"),
+    ] as [(CGPoint, CanvasPointer, String)] {
+        expect(canvas.pointer(at: point) == wanted, "the crop pointer fits the \(name), got \(canvas.pointer(at: point))")
+    }
+    expect(canvas.pointer(at: CGPoint(x: 250, y: 200), holdingSpace: true) == .openHand, "Space shows the hand")
+    drag(canvas, from: CGPoint(x: 250, y: 200), to: CGPoint(x: 260, y: 200), release: false)
+    expect(canvas.pointer(at: CGPoint(x: 260, y: 200)) == .closedHand, "and the hand closes while it drags")
+    canvas.mouseUp(with: mouse(.leftMouseUp, canvas, CGPoint(x: 260, y: 200)))
+    model.crop?.rect = box
+    drag(canvas, from: CGPoint(x: 500, y: 200), to: CGPoint(x: 500, y: 200))
+    expect(model.crop?.rect == box, "a click outside leaves the box alone")
+    drag(canvas, from: CGPoint(x: 180, y: 100), to: CGPoint(x: 180, y: 60))
+    expect(model.crop?.rect == CGRect(x: 100, y: 60, width: 300, height: 240), "a side drags from anywhere along it")
+    model.crop?.rect = box
+    drag(canvas, from: CGPoint(x: 400, y: 300), to: CGPoint(x: 460, y: 310), flags: .shift)
+    expect(model.crop.map { abs($0.rect.width / $0.rect.height - 1.5) < 0.001 && $0.rect.width == 360 } ?? false, "Shift keeps the box's shape")
+    model.crop?.rect = box
+    drag(canvas, from: CGPoint(x: 400, y: 300), to: CGPoint(x: 420, y: 310), flags: .option)
+    expect(model.crop?.rect == CGRect(x: 80, y: 90, width: 340, height: 220), "Option keeps its centre")
+    model.crop?.rect = box
+    drag(canvas, from: CGPoint(x: 400, y: 200), to: CGPoint(x: 60, y: 200), release: false)
+    expect(canvas.pointer(at: CGPoint(x: 60, y: 200)) == .resize(x: -1, y: 0), "the pointer turns over with the box")
+    canvas.mouseUp(with: mouse(.leftMouseUp, canvas, CGPoint(x: 60, y: 200)))
+    model.crop?.rect = box
+    func arrow(_ code: UInt16, _ flags: NSEvent.ModifierFlags = []) {
+        canvas.keyDown(with: NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: flags.union([.numericPad, .function]), timestamp: 0, windowNumber: 0, context: nil,
+            characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code
+        )!)
+    }
+    arrow(124); arrow(125, .shift)
+    expect(model.crop?.rect.origin == CGPoint(x: 101, y: 110), "arrows nudge the box")
+    arrow(123, .option)
+    expect(model.crop?.rect == CGRect(x: 101, y: 110, width: 299, height: 200), "and with Option its right side")
+    model.cancelCrop()
+    model.snapsToEdges = true
+
+    // The same over marks.
+    let marksBefore = model.annotations
+    model.perform { $0 = [Annotation(kind: .rectangle(CGRect(x: 100, y: 100, width: 200, height: 100)))] }
+    model.setTool(.arrow)
+    model.selectedID = nil
+    expect(canvas.pointer(at: CGPoint(x: 200, y: 150)) == .crosshair, "an empty spot draws")
+    expect(canvas.pointer(at: CGPoint(x: 200, y: 100)) == .openHand, "a mark under the pointer moves")
+    expect(canvas.pointer(at: CGPoint(x: 200, y: 100), flags: .option) == .copy, "or copies with Option")
+    model.selectedID = model.annotations[0].id
+    expect(canvas.pointer(at: CGPoint(x: 300, y: 100)) == .resize(x: 1, y: -1), "a selected mark's corner resizes")
+    model.selectedID = nil
+    model.setTool(.text)
+    expect(canvas.pointer(at: CGPoint(x: 500, y: 300)) == .text, "the text tool types")
+    model.undo()
+    expect(model.annotations == marksBefore, "undo puts the marks back")
 
     model.beginCrop()
     model.setCropAspect(.square)
@@ -526,7 +613,10 @@ func editorHarness(to path: String) {
     }
     model.setTool(.redact)
     drag(canvas, from: CGPoint(x: -10, y: 300), to: CGPoint(x: 40, y: 340))
-    expect((model.annotations.last?.frame.minX ?? -1) >= 0, "a redaction starts on the image, not beside it")
+    expect(model.annotations.last?.frame.minX == -10, "a redaction can cover marks past the edge")
+    model.perform { $0.removeAll() }
+    drag(canvas, from: CGPoint(x: -10, y: 300), to: CGPoint(x: 40, y: 340))
+    expect(model.annotations.last?.frame.minX == 0, "with nothing out there, it starts on the image")
     model.selectedID = nil
     settle()
     window.displayIfNeeded()
@@ -547,6 +637,8 @@ func editorHarness(to path: String) {
     model.setTool(.arrow)
     drawingChecks(expect, render: path.replacingOccurrences(of: ".png", with: "-curves.png"))
     print(failures == 0 ? "all checks passed" : "\(failures) check(s) failed")
+    // So CI sees it.
+    if failures > 0 { exit(1) }
 }
 
 // MARK: Selection overlay
@@ -633,10 +725,127 @@ func overlayHarness(to path: String) {
         write(image, scale: 1, to: path.replacingOccurrences(of: ".png", with: "-window.png"))
     }
     pickerView.mouseUp(with: mouse(.leftMouseUp, pickerView, CGPoint(x: 700, y: 500)))
+    expect(picked == nil, "a release with no press of its own captures nothing")
+    click(pickerView, at: CGPoint(x: 700, y: 500))
     if case let .window(info, _)? = picked {
         expect(info.id == 1, "window mode picks the frontmost window under the pointer")
     } else {
         expect(false, "clicking in window mode picks a window")
     }
+
+    // Switching modes.
+    func press(_ view: NSView, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) {
+        view.keyDown(with: NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
+            characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code
+        )!)
+    }
+    let modes = SelectionOverlay(mode: .area)
+    var chosen: SelectionOverlay.Outcome?
+    modes.completion = { chosen = $0 }
+    let modesView = OverlayView(overlay: modes, shot: shot, windows: windows, visibleFrame: visible, showHint: false)
+    let modesWindow = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: true)
+    modesWindow.contentView = modesView
+    modesView.pointerMoved(to: CGPoint(x: 700, y: 500))
+    press(modesView, 48)
+    expect(modes.mode == .window, "Tab goes from area to window")
+    press(modesView, 48)
+    expect(modes.mode == .screen, "then to screen")
+    press(modesView, 48)
+    expect(modes.mode == .area, "and round to area")
+    press(modesView, 48, .shift)
+    expect(modes.mode == .screen, "Shift-Tab goes back")
+    press(modesView, 49)
+    expect(modes.mode == .window, "Space picks windows")
+    press(modesView, 49)
+    expect(modes.mode == .area, "and Space again an area")
+    press(modesView, 20)
+    expect(modes.mode == .screen, "3 is the screen")
+    modesView.modeDidChange()
+    modesView.pointerMoved(to: CGPoint(x: 700, y: 500))
+    if let layer = modesView.layer {
+        let image = bitmap(width: Int(size.width), height: Int(size.height)) { layer.render(in: $0) }
+        write(image, scale: 1, to: path.replacingOccurrences(of: ".png", with: "-screen.png"))
+    }
+    // The bar sits in the middle at the foot of the display: area, window, screen.
+    click(modesView, at: CGPoint(x: size.width / 2, y: 48))
+    expect(modes.mode == .window && chosen == nil, "clicking the mode bar switches mode and captures nothing")
+    modesView.modeDidChange()
+    press(modesView, 18)
+    modesView.modeDidChange()
+    modesView.pointerMoved(to: CGPoint(x: 701, y: 501), snapping: false)
+    press(modesView, 124)
+    press(modesView, 126, .shift)
+    expect(modesView.pointer == CGPoint(x: 702, y: 511), "arrow keys move the crosshair by one, ten with Shift")
+    modesView.pointerMoved(to: CGPoint(x: 220, y: 582), snapping: false)
+    expect(modesView.colorUnderPointer == Ink(hex: 0xE5484D), "reads the colour under the pointer, got \(modesView.colorUnderPointer?.hexString ?? "none")")
+    let began = Date()
+    for i in 0 ..< 500 { modesView.pointerMoved(to: CGPoint(x: 300 + i, y: 400)) }
+    print(String(format: "        %.3f ms per pointer move", Date().timeIntervalSince(began) * 2))
+    press(modesView, 8)
+    if case .color? = chosen { expect(true, "C copies the colour") } else { expect(false, "C copies the colour") }
+    modes.completion = { chosen = $0 }
+    press(modesView, 20)
+    modesView.modeDidChange()
+    press(modesView, 36)
+    if case .screen? = chosen { expect(true, "Return captures the screen") } else { expect(false, "Return captures the screen") }
+    // Shapes held with R.
+    let shapes = SelectionOverlay(mode: .area)
+    var shaped: SelectionOverlay.Outcome?
+    shapes.completion = { shaped = $0 }
+    let shapesView = OverlayView(overlay: shapes, shot: shot, windows: [], visibleFrame: visible, showHint: false)
+    let shapesWindow = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: true)
+    shapesWindow.contentView = shapesView
+    shapesView.pointerMoved(to: CGPoint(x: 300, y: 700))
+    for _ in 0 ..< 3 { press(shapesView, 15) }
+    expect(OverlayView.ratio == .wide, "R goes round the shapes")
+    drag(shapesView, from: CGPoint(x: 300, y: 700), to: CGPoint(x: 620, y: 690), release: false)
+    if let layer = shapesView.layer {
+        write(bitmap(width: Int(size.width), height: Int(size.height)) { layer.render(in: $0) }, scale: 1, to: path.replacingOccurrences(of: ".png", with: "-ratio.png"))
+    }
+    shapesView.mouseUp(with: mouse(.leftMouseUp, shapesView, CGPoint(x: 620, y: 690)))
+    if case let .area(rect, _)? = shaped {
+        expect(rect == CGRect(x: 300, y: 520, width: 320, height: 180), "the selection keeps 16:9, got \(rect)")
+    } else {
+        expect(false, "a held shape captures an area")
+    }
+    shaped = nil
+    shapes.completion = { shaped = $0 }
+    drag(shapesView, from: CGPoint(x: 60, y: 40), to: CGPoint(x: 0, y: 0))
+    if case let .area(rect, _)? = shaped {
+        expect(shapesView.bounds.contains(rect) && rect.size == CGSize(width: 60, height: 34), "and stays on the display, got \(rect)")
+    } else {
+        expect(false, "a held shape captures in a corner")
+    }
+    OverlayView.ratio = .free
+
+    // Codes.
+    func code(_ text: String, side: CGFloat, on canvas: CGFloat) -> CGImage {
+        let filter = CIFilter(name: "CIQRCodeGenerator")!
+        filter.setValue(Data(text.utf8), forKey: "inputMessage")
+        let output = filter.outputImage!
+        let qr = CIContext().createCGImage(output, from: output.extent)!
+        return bitmap(width: Int(canvas), height: Int(canvas)) { ctx in
+            ctx.setFillColor(rgb(0xFFFFFF))
+            ctx.fill(CGRect(x: 0, y: 0, width: canvas, height: canvas))
+            ctx.interpolationQuality = .none
+            ctx.draw(qr, in: CGRect(x: 40, y: 40, width: side, height: side))
+        }
+    }
+    let link = "https://example.com/a?b=c"
+    expect(CodeReader.payload(in: code(link, side: 300, on: 400)) == link, "reads a QR code")
+    expect(CodeReader.payload(in: code(link, side: 200, on: 1200)) == nil, "leaves a small code on a page to the text")
+
+    let count = CountdownModel(total: 5)
+    count.left = 3
+    let countView = NSHostingView(rootView: CountdownView(model: count, outline: CGRect(x: 4, y: 4, width: 400, height: 240)))
+    countView.frame = CGRect(x: 0, y: 0, width: 408, height: 248)
+    countView.layoutSubtreeIfNeeded()
+    if let rep = countView.bitmapImageRepForCachingDisplay(in: countView.bounds) {
+        countView.cacheDisplay(in: countView.bounds, to: rep)
+        if let image = rep.cgImage { write(image, scale: 2, to: path.replacingOccurrences(of: ".png", with: "-timer.png")) }
+    }
     print(failures == 0 ? "all checks passed" : "\(failures) check(s) failed")
+    // So CI sees it.
+    if failures > 0 { exit(1) }
 }

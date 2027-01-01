@@ -9,6 +9,8 @@ struct EditorBar: View {
         let float: () -> Void
         let pin: () -> Void
         let save: () -> Void
+        let autoRedact: () -> Void
+        let addImage: () -> Void
     }
 
     @ObservedObject var model: EditorModel
@@ -50,6 +52,8 @@ struct EditorBar: View {
                         .opacity(model.canRedo ? 1 : 0.35)
                     divider
                     BarButton(icon: .readText, label: L("Copy text: reads the text in this screenshot and copies it"), isSelected: false, action: actions.copyText)
+                    BarButton(icon: .autoRedact, label: L("Cover secrets: finds sensitive text and covers it. A helper, not a guarantee."), isSelected: false, action: actions.autoRedact)
+                    BarButton(icon: .photo, label: L("Add Image…"), isSelected: false, action: actions.addImage)
                     BarButton(icon: .float, label: L("Float on screen: keeps this screenshot above every window"), isSelected: false, action: actions.float)
                     BarButton(icon: .pin, label: L("Pin to the menu bar"), isSelected: false, action: actions.pin)
                     BarButton(icon: .save, label: L("Save  ⌘S"), isSelected: false, action: actions.save)

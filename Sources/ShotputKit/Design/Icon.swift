@@ -13,6 +13,7 @@ enum Icon: String {
     case highlighter = "highlighter"
     case redact = "checkerboard.rectangle"
     case crop = "crop"
+    case eyedropper = "eyedropper"
     case readText = "text.viewfinder"
     case save = "square.and.arrow.down"
     case copy = "doc.on.doc"
@@ -46,6 +47,15 @@ enum Icon: String {
     case lock = "lock"
     case warning = "exclamationmark.triangle.fill"
     case toolbar = "rectangle.bottomthird.inset.filled"
+    case scroll = "arrow.up.and.down.text.horizontal"
+    case timer = "timer"
+    case history = "square.stack"
+    case trash = "trash"
+    case qrCode = "qrcode"
+    case path = "terminal"
+    case magnify = "plus.magnifyingglass"
+    case photo = "photo.badge.plus"
+    case autoRedact = "eye.slash"
     case areaDashed = "rectangle.dashed"
     case scissors = "scissors"
     case move = "arrow.right.doc.on.clipboard"
@@ -107,6 +117,8 @@ extension Tool {
         case .counter: .counter
         case .pen: .pen
         case .highlight: .highlighter
+        case .magnifier: .magnify
+        case .image: .photo
         }
     }
 }

@@ -19,22 +19,16 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         case textWidth(id: UUID)
         case pen(id: UUID)
         case marker(id: UUID, start: CGPoint)
-        case cropNew(anchor: CGPoint)
+        /// Drawing a new box. A click that draws nothing puts the old one back.
+        case cropNew(anchor: CGPoint, original: CGRect)
         case cropMove(start: CGPoint, original: CGRect)
         case cropResize(handle: CropHandle, original: CGRect)
-    }
-
-    /// One of the crop box's eight handles: -1, 0, or 1 along each axis.
-    private struct CropHandle {
-        let x: Int
-        let y: Int
-
-        static let all: [CropHandle] = [(-1, -1), (0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0)]
-            .map { CropHandle(x: $0.0, y: $0.1) }
-
-        func point(in rect: CGRect) -> CGPoint {
-            CGPoint(x: rect.midX + CGFloat(x) * rect.width / 2, y: rect.midY + CGFloat(y) * rect.height / 2)
-        }
+        /// Dragging the magnifier's source area, leaving the loupe where it is.
+        case magnifierSource(id: UUID, start: CGPoint, original: CGRect)
+        case magnifierSourceResize(id: UUID, anchor: CGPoint)
+        case magnifierCreate(id: UUID, anchor: CGPoint)
+        /// Image resize keeps aspect unless Shift is held.
+        case imageResize(id: UUID, anchor: CGPoint, aspect: CGFloat)
     }
 
     let model: EditorModel
@@ -65,9 +59,13 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     /// wraps at. `autoWrap` means the width only keeps it on the image, so text that never
     /// reached the edge is saved without one.
     private var editing: (id: UUID?, origin: CGPoint, style: MarkStyle, wrap: CGFloat?, autoWrap: Bool)?
-    private var edges: (base: ObjectIdentifier, xs: [CGFloat], ys: [CGFloat])?
+    private var edges: EdgeFinder?
+    private var lastMarkers: [Annotation] = []
+    private var syncPending = false
     private var lastTool: Tool?
     private var subscriptions = Set<AnyCancellable>()
+    /// Edge a dragged picture would snap to, drawn as an insertion guide.
+    private var insertEdge: ImageInsert.Edge?
 
     init(model: EditorModel) {
         self.model = model
@@ -97,10 +95,27 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
         marks.draw = { [unowned self] ctx in self.drawMarks(ctx) }
         addSubview(marks)
+        registerForDraggedTypes([.fileURL, .png, .tiff])
         syncWithModel()
 
+        // Give edge detection the time it takes to open Crop and grab a handle.
+        model.$crop
+            .map { $0 != nil }
+            .removeDuplicates()
+            .sink { [weak self] cropping in
+                if cropping { _ = self?.edgeFinder() }
+            }
+            .store(in: &subscriptions)
         model.objectWillChange
-            .sink { [weak self] in DispatchQueue.main.async { self?.syncWithModel() } }
+            .sink { [weak self] in
+                // A single gesture often publishes several changes together.
+                guard let self, !self.syncPending else { return }
+                self.syncPending = true
+                DispatchQueue.main.async { [weak self] in
+                    self?.syncPending = false
+                    self?.syncWithModel()
+                }
+            }
             .store(in: &subscriptions)
     }
 
@@ -118,27 +133,134 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             setFrameSize(model.size)
             enclosingScrollView?.reflectScrolledClipView(enclosingScrollView!.contentView)
         }
-        baseView.frame = bounds
+        if baseView.frame != bounds {
+            baseView.frame = bounds
+            layer?.shadowPath = CGPath(rect: bounds, transform: nil)
+        }
         layOutDrawingArea()
         if baseView.layer?.contents as AnyObject? !== model.base {
             baseView.layer?.contents = model.base
+            if edges?.base !== model.base { edges = nil }
+            markers.needsDisplay = true
         }
-        layer?.shadowPath = CGPath(rect: bounds, transform: nil)
         if lastTool != model.tool {
             lastTool = model.tool
-            window?.invalidateCursorRects(for: self)
-            if let clip = superview { window?.invalidateCursorRects(for: clip) }
+            updatePointer()
         }
         if case .none = drag { settleScroll() }
         marks.needsDisplay = true
-        markers.needsDisplay = true
+        let strokes = model.annotations.filter { $0.tool == .highlight }
+        if strokes != lastMarkers {
+            lastMarkers = strokes
+            markers.needsDisplay = true
+        }
     }
 
-    /// The cursor over the canvas, and over the space around it, where marks can be drawn too.
-    var cursor: NSCursor { model.tool == .select || model.crop != nil ? .arrow : .crosshair }
+    // MARK: Pointer
 
-    override func resetCursorRects() {
-        addCursorRect(bounds, cursor: model.crop == nil ? cursor : .crosshair)
+    /// Follows the pointer over the canvas and the space around it, where marks can be drawn too.
+    func trackPointer(in area: NSView) {
+        area.addTrackingArea(NSTrackingArea(
+            rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .activeInKeyWindow, .inVisibleRect], owner: self
+        ))
+    }
+
+    override func mouseMoved(with event: NSEvent) { updatePointer() }
+    override func mouseEntered(with event: NSEvent) { updatePointer() }
+    override func cursorUpdate(with event: NSEvent) { updatePointer() }
+    /// Option over a mark means a copy, so the pointer changes as the key goes down.
+    override func flagsChanged(with event: NSEvent) {
+        super.flagsChanged(with: event)
+        updatePointer()
+    }
+
+    /// Sets the cursor for wherever the pointer is now.
+    func updatePointer() {
+        guard let window, window.isKeyWindow else { return }
+        let location = window.mouseLocationOutsideOfEventStream
+        if case .none = drag {
+            // The bars float over the canvas, and a label being typed has its own cursor.
+            guard let clip = superview, clip.convert(clip.bounds, to: nil).contains(location),
+                  let over = window.contentView?.superview?.hitTest(location) else { return }
+            if over is NSText { return }
+            guard over.isDescendant(of: clip) else { return NSCursor.arrow.set() }
+        }
+        let space = CGEventSource.keyState(.combinedSessionState, key: 49)
+        pointer(at: convert(location, from: nil), flags: NSEvent.modifierFlags, holdingSpace: space).cursor.set()
+    }
+
+    func pointer(at p: CGPoint, flags: NSEvent.ModifierFlags = [], holdingSpace: Bool = false) -> CanvasPointer {
+        switch drag {
+        case .none: break
+        case .pan, .cropMove, .magnifierSource, .endpoint(_, _, false), .bend: return .closedHand
+        case .move: return duplicatedFrom == nil ? .closedHand : .copy
+        case .marquee: return .arrow
+        case .textWidth: return .width
+        case let .rect(_, anchor, false), let .imageResize(_, anchor, _), let .magnifierSourceResize(_, anchor):
+            return .resize(from: anchor, to: p)
+        case let .cropResize(handle, original):
+            // Dragged past the far side, the box turns over and the pointer with it.
+            let far = CropHandle(x: -handle.x, y: -handle.y).point(in: original)
+            return .resize(x: handle.x == 0 ? 0 : p.x < far.x ? -1 : 1, y: handle.y == 0 ? 0 : p.y < far.y ? -1 : 1)
+        default: return .crosshair
+        }
+        if holdingSpace { return .openHand }
+        if let box = model.crop?.rect {
+            if let handle = CropHandle.at(p, in: box, unit: 1 / zoom) { return .resize(x: handle.x, y: handle.y) }
+            return box.contains(p) && box != imageBounds ? .openHand : .crosshair
+        }
+        if let grip = grip(at: p) { return grip.pointer }
+        if markToGrab(at: p) != nil { return flags.contains(.option) ? .copy : .openHand }
+        return switch model.tool {
+        case .select: .arrow
+        case .text: .text
+        default: .crosshair
+        }
+    }
+
+    /// The handle of the selected mark under `p`, as the drag it starts and the pointer that says so.
+    private func grip(at p: CGPoint) -> (drag: Drag, pointer: CanvasPointer)? {
+        guard let selected = model.selected, model.selectedIDs.count == 1 else { return nil }
+        let id = selected.id
+        let reach = 9 / zoom
+        /// The corner opposite the one under the pointer, which stays put.
+        func anchor(_ rect: CGRect) -> CGPoint? {
+            rect.corners.firstIndex { p.distance(to: $0) <= reach }.map { rect.corners[($0 + 2) % 4] }
+        }
+        func resize(_ drag: Drag, _ rect: CGRect, from anchor: CGPoint) -> (Drag, CanvasPointer) {
+            (drag, .resize(from: anchor, to: CGPoint(x: 2 * rect.midX - anchor.x, y: 2 * rect.midY - anchor.y)))
+        }
+        if let ends = selected.endpoints {
+            if p.distance(to: ends.to) <= reach { return (.endpoint(id: id, movesStart: false, creating: false), .openHand) }
+            if p.distance(to: ends.from) <= reach { return (.endpoint(id: id, movesStart: true, creating: false), .openHand) }
+            if let middle = selected.bendHandle, p.distance(to: middle) <= reach { return (.bend(id: id), .openHand) }
+        } else if let point = widthHandle(of: selected) {
+            if p.distance(to: point) <= reach { return (.textWidth(id: id), .width) }
+        } else if case let .magnifier(source, loupe) = selected.kind {
+            if let anchor = anchor(source) { return resize(.magnifierSourceResize(id: id, anchor: anchor), source, from: anchor) }
+            if source.contains(p), !loupe.contains(p) { return (.magnifierSource(id: id, start: p, original: source), .openHand) }
+            if let anchor = anchor(loupe) { return resize(.rect(id: id, anchor: anchor, creating: false), loupe, from: anchor) }
+        } else if case let .image(rect, picture) = selected.kind {
+            let aspect = picture.pixelSize.width / max(picture.pixelSize.height, 1)
+            if let anchor = anchor(rect) { return resize(.imageResize(id: id, anchor: anchor, aspect: aspect), rect, from: anchor) }
+        } else if let rect = selected.resizableRect, let anchor = anchor(rect) {
+            return resize(.rect(id: id, anchor: anchor, creating: false), rect, from: anchor)
+        }
+        return nil
+    }
+
+    /// The topmost mark under `p`, if pressing there takes hold of it. Solid marks only grab by
+    /// their edge, or once selected. Otherwise nothing could be drawn or typed on top of a
+    /// redaction or highlight. A plain click inside still selects, and the select tool grabs anything.
+    private func markToGrab(at p: CGPoint) -> Annotation? {
+        guard let hit = markUnder(p) else { return nil }
+        let grabs = model.tool == .select || !hit.coversArea || hit.id == model.selectedID
+            || hit.hitsOutline(p, tolerance: 6 / zoom)
+        return grabs ? hit : nil
+    }
+
+    private func markUnder(_ p: CGPoint) -> Annotation? {
+        model.annotations.last { $0.hitTest(p, tolerance: 6 / zoom) }
     }
 
     // MARK: Drawing past the edge
@@ -152,7 +274,8 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     /// Sizes the mark layers to cover everything that can be seen, so a mark can be drawn into
     /// the space around the image. Each layer's own coordinates stay the image's.
     private func layOutDrawingArea() {
-        var area = bounds.union(contentRect)
+        let canvas = contentRect
+        var area = bounds.union(canvas)
         if let clip = enclosingScrollView?.contentView { area = area.union(convert(clip.bounds, from: clip)) }
         area = area.integral
         if area != lastDrawingArea {
@@ -160,9 +283,9 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             for view in [markers, marks] {
                 view.frame = area
                 view.setBoundsOrigin(area.origin)
+                view.needsDisplay = true
             }
         }
-        let canvas = contentRect
         if canvas != lastCanvas {
             lastCanvas = canvas
             transparency.isHidden = canvas == imageBounds
@@ -236,9 +359,10 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         renderer.draw(visible, base: model.base, scale: model.scale, zoom: zoom, in: ctx, pass: .marks)
         drawSelection(ctx)
         drawGuides(ctx)
+        drawInsertGuide(ctx)
         drawMarquee(ctx)
-        drawMeasurement(ctx)
         drawCrop(ctx)
+        drawMeasurement(ctx)
     }
 
     private func drawSelection(_ ctx: CGContext) {
@@ -290,6 +414,11 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
                 ctx.setStrokeColor(selected.bend == nil ? accent : .white)
                 ctx.strokeEllipse(in: dot)
             }
+        } else if case let .magnifier(source, loupe) = selected.kind {
+            ctx.stroke(source)
+            source.corners.forEach(handle)
+            ctx.stroke(loupe)
+            loupe.corners.forEach(handle)
         } else if let rect = selected.resizableRect {
             ctx.stroke(rect)
             rect.corners.forEach(handle)
@@ -301,6 +430,25 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             ctx.strokePath()
             ctx.restoreGState()
             if let point = widthHandle(of: selected) { handle(point) }
+        }
+        ctx.restoreGState()
+    }
+
+    private func drawInsertGuide(_ ctx: CGContext) {
+        guard let edge = insertEdge else { return }
+        let unit = 1 / zoom
+        ctx.saveGState()
+        ctx.setStrokeColor(Palette.accent.cgColor)
+        ctx.setLineWidth(3 * unit)
+        switch edge {
+        case .left:
+            ctx.strokeLineSegments(between: [CGPoint(x: imageBounds.minX, y: imageBounds.minY), CGPoint(x: imageBounds.minX, y: imageBounds.maxY)])
+        case .right:
+            ctx.strokeLineSegments(between: [CGPoint(x: imageBounds.maxX, y: imageBounds.minY), CGPoint(x: imageBounds.maxX, y: imageBounds.maxY)])
+        case .top:
+            ctx.strokeLineSegments(between: [CGPoint(x: imageBounds.minX, y: imageBounds.minY), CGPoint(x: imageBounds.maxX, y: imageBounds.minY)])
+        case .bottom:
+            ctx.strokeLineSegments(between: [CGPoint(x: imageBounds.minX, y: imageBounds.maxY), CGPoint(x: imageBounds.maxX, y: imageBounds.maxY)])
         }
         ctx.restoreGState()
     }
@@ -342,6 +490,10 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             guard let ends = model.annotations.first(where: { $0.id == id })?.endpoints else { return }
             label = String(format: L("%d px"), Int((ends.from.distance(to: ends.to) * model.scale).rounded()))
             anchor = movesStart ? ends.from : ends.to
+        case .cropNew, .cropResize:
+            guard let box = model.crop?.rect else { return }
+            label = String(format: L("%d × %d px"), Int((box.width * model.scale).rounded()), Int((box.height * model.scale).rounded()))
+            anchor = CGPoint(x: box.maxX, y: box.maxY)
         default:
             return
         }
@@ -422,69 +574,41 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         // Hold Space and drag to move around a zoomed-in image.
         if CGEventSource.keyState(.combinedSessionState, key: 49), let clip = enclosingScrollView?.contentView {
             drag = .pan(start: event.locationInWindow, origin: clip.bounds.origin)
-            NSCursor.closedHand.set()
+            updatePointer()
             return
         }
 
+        defer { updatePointer() }
         if let box = model.crop?.rect {
-            let reach = 10 / zoom
-            if let handle = CropHandle.all.first(where: { $0.point(in: box).distance(to: p) <= reach }) {
+            if let handle = CropHandle.at(p, in: box, unit: 1 / zoom) {
                 drag = .cropResize(handle: handle, original: box)
-            } else if box.contains(p) {
+            } else if box.contains(p), box != imageBounds {
+                // Double click to crop, as Return does.
+                if event.clickCount == 2 { return model.applyCrop() }
                 drag = .cropMove(start: p, original: box)
             } else {
-                drag = .cropNew(anchor: snapped(p.clamped(to: imageBounds), event))
+                // With nothing cropped yet, a drag inside draws the box: there's nowhere to move it.
+                drag = .cropNew(anchor: snapped(p.clamped(to: imageBounds), event), original: box)
             }
+            marks.needsDisplay = true
             return
         }
 
         model.beginGesture()
 
-        if let selected = model.selected, model.selectedIDs.count == 1 {
-            let reach = 9 / zoom
-            if let ends = selected.endpoints {
-                if p.distance(to: ends.to) <= reach {
-                    drag = .endpoint(id: selected.id, movesStart: false, creating: false)
-                    return
-                }
-                if p.distance(to: ends.from) <= reach {
-                    drag = .endpoint(id: selected.id, movesStart: true, creating: false)
-                    return
-                }
-                if let middle = selected.bendHandle, p.distance(to: middle) <= reach {
-                    // Double click a bent line to straighten it again.
-                    if event.clickCount == 2 {
-                        model.replace(selected.id) { var copy = $0; copy.bend = nil; return copy }
-                        return
-                    }
-                    drag = .bend(id: selected.id)
-                    return
-                }
-            } else if let point = widthHandle(of: selected), p.distance(to: point) <= reach {
-                // Double click the handle to unwrap the text again.
-                if event.clickCount == 2 {
-                    model.replace(selected.id) { var copy = $0; copy.wrapWidth = nil; return copy }
-                    return
-                }
-                drag = .textWidth(id: selected.id)
-                return
-            } else if let rect = selected.resizableRect {
-                let corners = rect.corners
-                if let index = corners.firstIndex(where: { p.distance(to: $0) <= reach }) {
-                    drag = .rect(id: selected.id, anchor: corners[(index + 2) % 4], creating: false)
-                    return
-                }
+        if let grip = grip(at: p) {
+            if event.clickCount == 2 {
+                // Double click a bent line to straighten it again, or wrapped text to unwrap it.
+                if case let .bend(id) = grip.drag { return model.replace(id) { var copy = $0; copy.bend = nil; return copy } }
+                if case let .textWidth(id) = grip.drag { return model.replace(id) { var copy = $0; copy.wrapWidth = nil; return copy } }
             }
+            drag = grip.drag
+            return
         }
 
         clickedAreaMark = nil
-        if let hit = model.annotations.last(where: { $0.hitTest(p, tolerance: 6 / zoom) }) {
-            // Solid marks only grab by their edge, or once selected. Otherwise nothing could be
-            // drawn or typed on top of a redaction or highlight. A plain click inside still
-            // selects, and the select tool grabs anything.
-            let grabs = model.tool == .select || !hit.coversArea || hit.id == model.selectedID
-                || hit.hitsOutline(p, tolerance: 6 / zoom)
-            if grabs {
+        if let hit = markUnder(p) {
+            if markToGrab(at: p) != nil {
                 if event.modifierFlags.contains(.shift) {
                     // Shift-click adds to the selection or takes the mark out of it.
                     model.toggleSelection(hit.id)
@@ -511,9 +635,13 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
         let initial = event.modifierFlags.contains(.shift) ? model.selectedMarks.map(\.id) : []
         model.selectedID = nil
-        // Redaction and spotlight work on the image's pixels, so they start on it. Everything
-        // else can start in the space around it and take the canvas along.
-        let start = [.redact, .spotlight].contains(model.tool) ? p.clamped(to: imageBounds) : p
+        // A spotlight works on the image's pixels, so it starts on it, and a redaction starts on
+        // anything there is to cover. The rest can start in the space around and take the canvas along.
+        let start = switch model.tool {
+        case .spotlight: p.clamped(to: imageBounds)
+        case .redact: p.clamped(to: model.canvas)
+        default: p
+        }
 
         func create(_ kind: Annotation.Kind) -> UUID {
             let annotation = model.make(kind)
@@ -552,6 +680,11 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             drag = .rect(id: create(.redact(zero)), anchor: start, creating: true)
         case .spotlight:
             drag = .rect(id: create(.spotlight(zero)), anchor: start, creating: true)
+        case .magnifier:
+            let id = create(.magnifier(source: zero, loupe: zero))
+            drag = .magnifierCreate(id: id, anchor: start)
+        case .image:
+            break
         }
     }
 
@@ -593,6 +726,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     override func mouseDragged(with event: NSEvent) {
         let raw = convert(event.locationInWindow, from: nil)
         let constrain = event.modifierFlags.contains(.shift)
+        defer { updatePointer() }
         if case let .pan(start, origin) = drag, let clip = enclosingScrollView?.contentView {
             let moved = event.locationInWindow - start
             var rect = clip.bounds
@@ -635,6 +769,45 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
                 )
             }
             model.replace(id) { $0.withRect(CGRect(from: anchor, to: p)) }
+        case let .imageResize(id, anchor, aspect):
+            var p = raw
+            if !constrain {
+                // Keep the picture's shape: the longer drag axis wins.
+                var width = abs(p.x - anchor.x)
+                var height = abs(p.y - anchor.y)
+                if width / max(aspect, 0.001) > height { height = width / max(aspect, 0.001) }
+                else { width = height * aspect }
+                p = CGPoint(
+                    x: anchor.x + (p.x < anchor.x ? -width : width),
+                    y: anchor.y + (p.y < anchor.y ? -height : height)
+                )
+            }
+            model.replace(id) { $0.withRect(CGRect(from: anchor, to: p)) }
+        case let .magnifierCreate(id, anchor):
+            var rect = CGRect(from: anchor, to: raw)
+            if model.style.magnifierCircle {
+                let side = max(rect.width, rect.height)
+                rect.size = CGSize(width: side, height: side)
+                if raw.x < anchor.x { rect.origin.x = anchor.x - side }
+                if raw.y < anchor.y { rect.origin.y = anchor.y - side }
+            }
+            model.replace(id) { $0.withMagnifier(source: rect, loupe: rect) }
+        case let .magnifierSource(id, start, original):
+            let delta = raw - start
+            model.replace(id) { annotation in
+                guard case let .magnifier(_, loupe) = annotation.kind else { return annotation }
+                return annotation.withMagnifier(source: original.offsetBy(dx: delta.x, dy: delta.y), loupe: loupe)
+            }
+        case let .magnifierSourceResize(id, anchor):
+            var p = raw
+            if model.annotations.first(where: { $0.id == id })?.style.magnifierCircle == true {
+                let side = max(abs(p.x - anchor.x), abs(p.y - anchor.y))
+                p = CGPoint(x: anchor.x + (p.x < anchor.x ? -side : side), y: anchor.y + (p.y < anchor.y ? -side : side))
+            }
+            model.replace(id) { annotation in
+                guard case let .magnifier(_, loupe) = annotation.kind else { return annotation }
+                return annotation.withMagnifier(source: CGRect(from: anchor, to: p), loupe: loupe)
+            }
         case let .endpoint(id, movesStart, creating):
             model.replace(id) { annotation in
                 guard let ends = annotation.endpoints else { return annotation }
@@ -676,14 +849,15 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
                 copy.kind = .highlight(points)
                 return copy
             }
-        case let .cropNew(anchor):
+        case let .cropNew(anchor, _):
             let p = snapped(raw.clamped(to: imageBounds), event)
-            model.crop?.rect = fitted(CGRect(from: anchor, to: p), anchor: anchor, toward: p)
+            model.crop?.rect = fitted(CGRect(from: anchor, to: p), ratio: cropRatio ?? (constrain ? 1 : nil), anchor: anchor, toward: p)
         case let .cropMove(start, original):
             var rect = original.offsetBy(dx: raw.x - start.x, dy: raw.y - start.y)
             rect.origin.x = min(max(rect.minX, 0), imageBounds.width - rect.width)
             rect.origin.y = min(max(rect.minY, 0), imageBounds.height - rect.height)
-            if snaps(event), let edges = edgeCandidates() {
+            if snaps(event) {
+                let edges = edgeFinder().candidates
                 let reach = 8 / zoom
                 let left = EdgeFinder.snap(rect.minX, to: edges.xs, reach: reach)
                 let right = EdgeFinder.snap(rect.maxX, to: edges.xs, reach: reach)
@@ -695,7 +869,11 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             model.crop?.rect = rect
         case let .cropResize(handle, original):
             let p = snapped(raw.clamped(to: imageBounds), event)
-            model.crop?.rect = resized(original, handle: handle, to: p)
+            // Shift keeps the box's shape and Option keeps its centre, as in other crop tools.
+            let ratio = cropRatio ?? (constrain && original.height > 0 ? original.width / original.height : nil)
+            model.crop?.rect = event.modifierFlags.contains(.option)
+                ? resizedFromCentre(original, handle: handle, ratio: ratio, to: p)
+                : resized(original, handle: handle, ratio: ratio, to: p)
         }
     }
 
@@ -706,11 +884,11 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             guides = ([], [])
             marks.needsDisplay = true
             settleScroll()
+            updatePointer()
         }
         switch drag {
         case .pan:
-            window?.invalidateCursorRects(for: self)
-            if let clip = superview { window?.invalidateCursorRects(for: clip) }
+            break
         case let .move(ids, _, applied, _) where ids.first == duplicatedFrom?.copy && applied == .zero:
             // An option-click that never moved: no copy stacked invisibly on the original.
             let original = duplicatedFrom?.original
@@ -718,6 +896,23 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             model.selectedID = original
         case let .rect(id, _, creating) where creating:
             finishCreating(id) { $0.frame.width >= 4 || $0.frame.height >= 4 }
+        case let .magnifierCreate(id, _):
+            finishCreating(id) { annotation in
+                guard case let .magnifier(source, _) = annotation.kind, source.width >= 6, source.height >= 6 else { return false }
+                return true
+            }
+            if let annotation = model.annotations.first(where: { $0.id == id }),
+               case let .magnifier(source, _) = annotation.kind {
+                let zoom = min(max(annotation.style.size, 1.5), 4)
+                var loupe = CGRect(
+                    x: source.maxX + 16, y: source.midY - source.height * zoom / 2,
+                    width: source.width * zoom, height: source.height * zoom
+                )
+                if loupe.maxX > imageBounds.maxX + 8 {
+                    loupe.origin.x = source.minX - 16 - loupe.width
+                }
+                model.replace(id) { $0.withMagnifier(source: source, loupe: loupe) }
+            }
         case let .endpoint(id, _, creating) where creating:
             finishCreating(id) { annotation in
                 annotation.endpoints.map { $0.from.distance(to: $0.to) >= 6 } ?? false
@@ -743,10 +938,10 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             } else if let tidy = Self.tidied(points, width: annotation.style.size) {
                 model.replace(id) { var copy = $0; copy.kind = .highlight(tidy); return copy }
             }
-        case .cropNew:
+        case let .cropNew(_, original):
             // A click outside the box, not a drag, leaves the old box alone rather than a sliver.
             if let rect = model.crop?.rect, rect.width < 4 || rect.height < 4 {
-                model.crop?.rect = imageBounds
+                model.crop?.rect = original
             }
         default:
             break
@@ -793,26 +988,25 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         model.snapsToEdges != event.modifierFlags.contains(.command)
     }
 
-    private func edgeCandidates() -> (xs: [CGFloat], ys: [CGFloat])? {
-        let id = ObjectIdentifier(model.base)
-        if edges?.base != id {
-            let found = EdgeFinder.edges(in: model.base, scale: model.scale)
-            edges = (id, found.xs + [0, model.size.width], found.ys + [0, model.size.height])
-        }
-        return edges.map { ($0.xs, $0.ys) }
+    private func edgeFinder() -> EdgeFinder {
+        if let edges, edges.base === model.base { return edges }
+        let finder = EdgeFinder(base: model.base, scale: model.scale)
+        edges = finder
+        return finder
     }
 
     private func snapped(_ p: CGPoint, _ event: NSEvent) -> CGPoint {
-        guard snaps(event), let edges = edgeCandidates() else { return p }
+        guard snaps(event) else { return p }
+        let edges = edgeFinder().candidates
         let reach = 8 / zoom
         return CGPoint(x: EdgeFinder.snap(p.x, to: edges.xs, reach: reach), y: EdgeFinder.snap(p.y, to: edges.ys, reach: reach))
     }
 
     private var cropRatio: CGFloat? { model.crop?.aspect.value(original: model.size) }
 
-    /// A box from `anchor` toward `p`, held to the crop's shape and kept inside the image.
-    private func fitted(_ rect: CGRect, anchor: CGPoint, toward p: CGPoint) -> CGRect {
-        guard let ratio = cropRatio else { return rect.intersection(imageBounds) }
+    /// A box from `anchor` toward `p`, held to `ratio` if there is one, and kept inside the image.
+    private func fitted(_ rect: CGRect, ratio: CGFloat?, anchor: CGPoint, toward p: CGPoint) -> CGRect {
+        guard let ratio else { return rect.intersection(imageBounds) }
         let dx: CGFloat = p.x < anchor.x ? -1 : 1, dy: CGFloat = p.y < anchor.y ? -1 : 1
         let roomX = dx > 0 ? imageBounds.maxX - anchor.x : anchor.x
         let roomY = dy > 0 ? imageBounds.maxY - anchor.y : anchor.y
@@ -822,17 +1016,34 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         return CGRect(from: anchor, to: CGPoint(x: anchor.x + dx * width, y: anchor.y + dy * height))
     }
 
-    private func resized(_ original: CGRect, handle: CropHandle, to p: CGPoint) -> CGRect {
+    /// The opposite side moves as far as the dragged one, until either meets the image's edge.
+    private func resizedFromCentre(_ original: CGRect, handle: CropHandle, ratio: CGFloat?, to p: CGPoint) -> CGRect {
+        let centre = original.center
+        var width = handle.x == 0 ? original.width : max(abs(p.x - centre.x) * 2, 1)
+        var height = handle.y == 0 ? original.height : max(abs(p.y - centre.y) * 2, 1)
+        let room = CGSize(width: 2 * min(centre.x, imageBounds.width - centre.x), height: 2 * min(centre.y, imageBounds.height - centre.y))
+        if let ratio {
+            width = handle.x == 0 ? height * ratio : handle.y == 0 ? width : max(width, height * ratio)
+            width = min(width, room.width, room.height * ratio)
+            height = width / ratio
+        } else {
+            width = min(width, room.width)
+            height = min(height, room.height)
+        }
+        return CGRect(x: centre.x - width / 2, y: centre.y - height / 2, width: width, height: height)
+    }
+
+    private func resized(_ original: CGRect, handle: CropHandle, ratio: CGFloat?, to p: CGPoint) -> CGRect {
         var minX = original.minX, maxX = original.maxX, minY = original.minY, maxY = original.maxY
         if handle.x < 0 { minX = p.x } else if handle.x > 0 { maxX = p.x }
         if handle.y < 0 { minY = p.y } else if handle.y > 0 { maxY = p.y }
         let free = CGRect(x: min(minX, maxX), y: min(minY, maxY), width: max(abs(maxX - minX), 1), height: max(abs(maxY - minY), 1))
-        guard let ratio = cropRatio else { return free.intersection(imageBounds) }
+        guard let ratio else { return free.intersection(imageBounds) }
 
         if handle.x != 0, handle.y != 0 {
             // A corner: the opposite corner stays put.
             let anchor = CGPoint(x: handle.x < 0 ? original.maxX : original.minX, y: handle.y < 0 ? original.maxY : original.minY)
-            return fitted(free, anchor: anchor, toward: p)
+            return fitted(free, ratio: ratio, anchor: anchor, toward: p)
         }
         // An edge: the other side grows about the box's centre line.
         var rect = free
@@ -862,6 +1073,25 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     override func keyDown(with event: NSEvent) {
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if let box = model.crop?.rect, 123 ... 126 ~= event.keyCode, modifiers.isDisjoint(with: [.command, .control]) {
+            // Arrows move the box, and with Option its right and bottom sides.
+            let step: CGFloat = modifiers.contains(.shift) ? 10 : 1
+            let dx = event.keyCode == 123 ? -step : event.keyCode == 124 ? step : 0
+            let dy = event.keyCode == 126 ? -step : event.keyCode == 125 ? step : 0
+            if modifiers.contains(.option) {
+                let handle = CropHandle(x: dx == 0 ? 0 : 1, y: dy == 0 ? 0 : 1)
+                // Stops short of turning the box inside out.
+                let corner = CGPoint(x: max(box.maxX + dx, box.minX + 1), y: max(box.maxY + dy, box.minY + 1)).clamped(to: imageBounds)
+                model.crop?.rect = resized(box, handle: handle, ratio: cropRatio, to: corner)
+            } else {
+                model.crop?.rect.origin = CGPoint(
+                    x: min(max(box.minX + dx, 0), imageBounds.width - box.width),
+                    y: min(max(box.minY + dy, 0), imageBounds.height - box.height)
+                )
+            }
+            marks.needsDisplay = true
+            return
+        }
         guard modifiers.isDisjoint(with: [.command, .control, .option]) else {
             super.keyDown(with: event)
             return
@@ -888,7 +1118,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             onDone?()
         case 49:
             // Space: the hand, for dragging the view around.
-            if !event.isARepeat { NSCursor.openHand.set() }
+            if !event.isARepeat { updatePointer() }
         case 123 ... 126:
             guard model.selectedID != nil else { return }
             let step: CGFloat = modifiers.contains(.shift) ? 10 : 1
@@ -929,9 +1159,7 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     override func keyUp(with event: NSEvent) {
         guard event.keyCode == 49 else { return super.keyUp(with: event) }
-        window?.invalidateCursorRects(for: self)
-        if let clip = superview { window?.invalidateCursorRects(for: clip) }
-        cursor.set()
+        updatePointer()
     }
 
     @objc func delete(_ sender: Any?) { model.deleteSelected() }
@@ -948,14 +1176,20 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     /// Adds the selected marks to what's on the clipboard. Called after ⌘C has put the image there.
     func addSelectedMarks(to pasteboard: NSPasteboard) {
-        let marks = model.selectedMarks
-        guard !marks.isEmpty, let data = try? JSONEncoder().encode(marks) else { return }
+        let change = pasteboard.changeCount
+        let marks = marksToShare
+        guard !marks.isEmpty, let data = try? JSONEncoder().encode(marks), pasteboard.changeCount == change else { return }
         pasteboard.addTypes([Self.marksType], owner: nil)
         pasteboard.setData(data, forType: Self.marksType)
     }
 
+    /// The selection without anything that's covered or cropped off in the editor.
+    private var marksToShare: [Annotation] {
+        renderer.withoutHiddenContent(model.selectedMarks, among: model.annotations, base: model.base, scale: model.scale)
+    }
+
     @objc func cut(_ sender: Any?) {
-        let marks = model.selectedMarks
+        let marks = marksToShare
         guard !marks.isEmpty, let data = try? JSONEncoder().encode(marks) else { return }
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
@@ -964,11 +1198,71 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     }
 
     @objc func paste(_ sender: Any?) {
-        guard let data = NSPasteboard.general.data(forType: Self.marksType),
-              let marks = try? JSONDecoder().decode([Annotation].self, from: data) else { return }
-        model.setTool(.select)
-        model.paste(marks)
-        marks.isEmpty ? () : model.showToast(marks.count == 1 ? L("Pasted 1 mark") : String(format: L("Pasted %d marks"), marks.count))
+        // Shotput marks win: ⌘C of a selection puts both the image and the marks on the board.
+        if let data = NSPasteboard.general.data(forType: Self.marksType),
+           let marks = try? JSONDecoder().decode([Annotation].self, from: data) {
+            model.setTool(.select)
+            model.paste(marks)
+            marks.isEmpty ? () : model.showToast(marks.count == 1 ? L("Pasted 1 mark") : String(format: L("Pasted %d marks"), marks.count))
+            return
+        }
+        ImageInsert.load(from: .general) { [weak self] in self?.insertImages($0, at: nil) }
+    }
+
+    /// Places pictures as marks. `point` nil centres them on the screenshot.
+    func insertImages(_ pictures: [MarkImage], at point: CGPoint?, edge: ImageInsert.Edge? = nil) {
+        guard !pictures.isEmpty else { return }
+        var rects: [CGRect] = []
+        var row = imageBounds
+        for (index, picture) in pictures.enumerated() {
+            if let edge {
+                // Several pictures line up in a row, each beside the one before.
+                let rect = ImageInsert.beside(picture, edge: edge, image: row)
+                row = row.union(rect)
+                rects.append(rect)
+            } else {
+                let centre = point ?? imageBounds.center
+                var rect = ImageInsert.placed(picture, at: centre, image: imageBounds, scale: model.scale)
+                rect.origin.x += CGFloat(index) * 16
+                rect.origin.y += CGFloat(index) * 16
+                rects.append(rect)
+            }
+        }
+        model.addImages(pictures, rects: rects)
+        marks.needsDisplay = true
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        updateInsertEdge(sender)
+        return ImageInsert.hasPictures(sender.draggingPasteboard) ? .copy : []
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        updateInsertEdge(sender)
+        return ImageInsert.hasPictures(sender.draggingPasteboard) ? .copy : []
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        insertEdge = nil
+        marks.needsDisplay = true
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard ImageInsert.hasPictures(sender.draggingPasteboard) else { return false }
+        let point = convert(sender.draggingLocation, from: nil)
+        let edge = insertEdge ?? ImageInsert.edge(near: point, image: imageBounds)
+        insertEdge = nil
+        marks.needsDisplay = true
+        ImageInsert.load(from: sender.draggingPasteboard) { [weak self] in self?.insertImages($0, at: point, edge: edge) }
+        return true
+    }
+
+    private func updateInsertEdge(_ sender: NSDraggingInfo) {
+        let point = convert(sender.draggingLocation, from: nil)
+        let edge = ImageInsert.edge(near: point, image: imageBounds)
+        guard edge != insertEdge else { return }
+        insertEdge = edge
+        marks.needsDisplay = true
     }
 
     // MARK: Arrange
@@ -1003,7 +1297,10 @@ final class CanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             model.selectedID != nil && model.crop == nil
         case #selector(distributeHorizontally(_:)), #selector(distributeVertically(_:)): model.selectedIDs.count >= 3
         case #selector(selectAll(_:)): !model.annotations.isEmpty && model.crop == nil
-        case #selector(paste(_:)): NSPasteboard.general.availableType(from: [Self.marksType]) != nil
+        case #selector(paste(_:)):
+            NSPasteboard.general.availableType(from: [Self.marksType]) != nil
+                || NSImage.canInit(with: .general)
+                || NSPasteboard.general.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
         default: true
         }
     }

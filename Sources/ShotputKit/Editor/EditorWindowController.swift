@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import SwiftUI
+import UniformTypeIdentifiers
 
 private extension NSToolbarItem.Identifier {
     static let crop = NSToolbarItem.Identifier("crop")
@@ -113,7 +114,9 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
         clip.bottomReserve = Self.bottomReserve
         clip.drawsBackground = false
         scrollView.contentView = clip
+        clip.registerForDraggedTypes([.fileURL, .png, .tiff])
         scrollView.documentView = canvas
+        canvas.trackPointer(in: clip)
         scrollView.drawsBackground = false
         scrollView.hasVerticalScroller = false
         scrollView.hasHorizontalScroller = false
@@ -127,7 +130,9 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
             copyText: { [weak self] in self?.copyRecognizedText(nil) },
             float: { [weak self] in self?.floatOnScreen(nil) },
             pin: { [weak self] in self?.pinToMenuBar(nil) },
-            save: { [weak self] in self?.saveDocument(nil) }
+            save: { [weak self] in self?.saveDocument(nil) },
+            autoRedact: { [weak self] in self?.coverSecrets(nil) },
+            addImage: { [weak self] in self?.addImage(nil) }
         )))
         bar.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(bar)
@@ -234,17 +239,17 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
         case .tools:
             let group = NSToolbarItemGroup(
                 itemIdentifier: identifier,
-                images: Tool.allCases.map { $0.icon.plain(label: $0.title) },
+                images: Tool.toolbar.map { $0.icon.plain(label: $0.title) },
                 selectionMode: .selectOne,
-                labels: Tool.allCases.map(\.title),
+                labels: Tool.toolbar.map(\.title),
                 target: self, action: #selector(toolPicked(_:))
             )
-            for (tool, item) in zip(Tool.allCases, group.subitems) {
+            for (tool, item) in zip(Tool.toolbar, group.subitems) {
                 item.toolTip = "\(tool.title)  \(String(tool.key).uppercased())"
             }
             group.label = L("Tools")
             group.paletteLabel = L("Tools")
-            group.selectedIndex = Tool.allCases.firstIndex(of: model.tool) ?? 0
+            group.selectedIndex = Tool.toolbar.firstIndex(of: model.tool) ?? 0
             return group
         case .crop:
             let item = button(identifier, L("Crop"), .crop, #selector(toggleCrop(_:)), tip: L("Crop  C"))
@@ -330,8 +335,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
         // Cropping takes the whole window; the sidebar steps aside for it.
         if cropping, isSidebarOpen { setSidebar(false) }
         window.toolbar = cropping ? cropToolbar : markupToolbar
-        window.invalidateCursorRects(for: canvas)
         window.makeFirstResponder(canvas)
+        canvas.updatePointer()
     }
 
     /// A standard bordered toolbar button, so hover and press come from the system.
@@ -357,8 +362,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
     }
 
     @objc private func toolPicked(_ sender: NSToolbarItemGroup) {
-        guard Tool.allCases.indices.contains(sender.selectedIndex) else { return }
-        let tool = Tool.allCases[sender.selectedIndex]
+        guard Tool.toolbar.indices.contains(sender.selectedIndex) else { return }
+        let tool = Tool.toolbar[sender.selectedIndex]
         canvas.commitText()
         model.setTool(tool)
         window?.makeFirstResponder(canvas)
@@ -367,7 +372,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
     /// Keeps the group's selection on the current tool, however it was picked (keys, Select after a draw).
     private func highlightTool(_ tool: Tool) {
         guard let group = markupToolbar?.items.first(where: { $0.itemIdentifier == .tools }) as? NSToolbarItemGroup,
-              let index = Tool.allCases.firstIndex(of: tool), group.selectedIndex != index else { return }
+              let index = Tool.toolbar.firstIndex(of: tool), group.selectedIndex != index else { return }
         group.selectedIndex = index
     }
 
@@ -387,38 +392,49 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
 
     // MARK: Actions
 
-    private func flattened() -> CGImage? {
-        canvas.commitText()
-        return AnnotationRenderer().flatten(
-            base: model.base, scale: model.scale, annotations: model.annotations, outputScale: model.scale
-        )
-    }
-
     /// Flattens into the capture, so the preview, drag and drop, and "annotate last" all see the result.
-    private func commitToCapture() -> Data? {
-        guard let image = flattened() else { return nil }
+    private func commitToCapture(closing: Bool = false) -> CGImage? {
+        canvas.commitText()
+        // Out of sight at once, but only closed once the marks are safely in the capture.
+        if closing { window?.orderOut(nil) }
+        guard let image = AnnotationRenderer().flatten(
+            base: model.base, scale: model.scale, annotations: model.annotations, outputScale: model.scale
+        ) else {
+            if closing {
+                window?.makeKeyAndOrderFront(nil)
+                NSSound.beep()
+            }
+            return nil
+        }
         capture.replaceImage(image)
+        CaptureHistory.shared.noteEdit(capture)
         // The marks are now part of the pixels, so the unframed original no longer matches.
         capture.backdrop = nil
-        return capture.png()?.data
+        if closing { close() }
+        return image
     }
 
     @objc func copy(_ sender: Any?) {
-        guard let png = commitToCapture() else { return }
-        Output.copyToClipboard(png)
+        copyImage(to: .general, done: false)
+    }
+
+    @objc func done(_ sender: Any?) {
+        copyImage(to: .general, done: true)
+    }
+
+    func copyImage(to board: NSPasteboard, done: Bool) {
+        let change = board.changeCount
+        guard let image = commitToCapture(closing: done), board.changeCount == change else { return }
+        EditorCopy().write(image, scale: capture.scale, to: board)
+        guard !done else { return }
         // Selected marks ride along, so ⌘V in this editor or another pastes them as marks.
-        canvas.addSelectedMarks(to: .general)
+        canvas.addSelectedMarks(to: board)
         if Settings.shared.editorClosesOnCopy {
             close()
         } else {
             confirm(.copy)
             model.showToast(L("Copied"))
         }
-    }
-
-    @objc func done(_ sender: Any?) {
-        if let png = commitToCapture() { Output.copyToClipboard(png) }
-        close()
     }
 
     /// Keeps the annotated screenshot on screen, above everything, in place of the editor.
@@ -626,6 +642,62 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
         }
     }
 
+    private var coveringSecrets = false
+
+    /// Reads the screenshot and any pictures added to it off the main thread, then adds ordinary
+    /// redact marks the person can move or undo.
+    @objc func coverSecrets(_ sender: Any?) {
+        guard !coveringSecrets, model.crop == nil else { return }
+        coveringSecrets = true
+        canvas.commitText()
+        let base = model.base, scale = model.scale, geometry = model.geometry
+        let pictures = model.annotations.filter { $0.tool == .image }
+        let image = AnnotationRenderer().flatten(base: base, scale: scale, annotations: pictures, outputScale: scale) ?? base
+        // Pictures past the edge move the canvas's corner, to a whole pixel.
+        let canvas = Annotation.canvas(image: model.imageBounds, annotations: pictures)
+        let corner = CGPoint(x: (canvas.minX * scale).rounded(.down) / scale, y: (canvas.minY * scale).rounded(.down) / scale)
+        let size = CGSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
+        let style = model.style(for: .redact)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let hits = AutoRedact.find(in: image, size: size, geometry: geometry)
+                .map { AutoRedact.Hit(rect: $0.rect.offsetBy(dx: corner.x, dy: corner.y), kind: $0.kind) }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { [weak self] in
+                    guard let self else { return }
+                    self.coveringSecrets = false
+                    // The screenshot changed while it was being read, so the boxes are in the wrong places.
+                    guard self.model.base === base, self.model.annotations.filter({ $0.tool == .image }) == pictures else {
+                        return self.coverSecrets(nil)
+                    }
+                    self.cover(hits, style: style)
+                }
+            }
+        }
+    }
+
+    private func cover(_ hits: [AutoRedact.Hit], style: MarkStyle) {
+        let marks = AutoRedact.marks(from: AutoRedact.uncovered(hits, existing: model.annotations), style: style)
+        guard !marks.isEmpty else {
+            return HUD.show(L("Nothing sensitive found. This is a helper, not a guarantee."), icon: .autoRedact)
+        }
+        model.addRedactions(marks)
+        let message = marks.count == 1
+            ? L("Covered 1 item. This is a helper, not a guarantee.")
+            : String(format: L("Covered %d items. This is a helper, not a guarantee."), marks.count)
+        HUD.show(message, icon: .autoRedact)
+    }
+
+    @objc func addImage(_ sender: Any?) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.begin { [weak self] response in
+            guard response == .OK, let self else { return }
+            ImageInsert.load(panel.urls) { [weak self] in self?.canvas.insertImages($0, at: nil) }
+        }
+    }
+
     /// Reads the text in the screenshot on this Mac and copies it.
     @objc func copyRecognizedText(_ sender: Any?) {
         TextRecognizer.recognize(model.base) { [weak self] text, lines in
@@ -638,6 +710,40 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSTool
                 self.model.showToast(L("No text found"))
             }
         }
+    }
+}
+
+/// Promise the PNG now, so even an immediate paste gets the new image. Usually the encoder
+/// finishes first. Only an early paste or quit needs to wait for it.
+private final class EditorCopy: NSObject, NSPasteboardTypeOwner {
+    private let encoder = DispatchQueue(label: "Shotput.editor.png", qos: .userInitiated)
+    private var png: Data?
+    private var change = 0
+    private var board: NSPasteboard?
+
+    func write(_ image: CGImage, scale: CGFloat, to board: NSPasteboard) {
+        self.board = board
+        change = board.declareTypes([.png], owner: self)
+        NotificationCenter.default.addObserver(self, selector: #selector(finish),
+                                               name: NSApplication.willTerminateNotification, object: nil)
+        // Encode these exact pixels even if a second Copy replaces the capture meanwhile.
+        encoder.async { [self] in
+            png = Output.encode(image, scale: scale)?.data
+            DispatchQueue.main.async { self.finish() }
+        }
+    }
+
+    func pasteboard(_ sender: NSPasteboard, provideDataForType type: NSPasteboard.PasteboardType) {
+        finish()
+    }
+
+    @objc private func finish() {
+        guard let board else { return }
+        self.board = nil
+        NotificationCenter.default.removeObserver(self)
+        guard board.changeCount == change, let data = encoder.sync(execute: { png }),
+              board.changeCount == change else { return }
+        board.setData(data, forType: .png)
     }
 }
 
@@ -673,9 +779,10 @@ private final class CenteringClipView: NSClipView {
     override func mouseDown(with event: NSEvent) { canvas.map { $0.mouseDown(with: event) } ?? super.mouseDown(with: event) }
     override func mouseDragged(with event: NSEvent) { canvas.map { $0.mouseDragged(with: event) } ?? super.mouseDragged(with: event) }
     override func mouseUp(with event: NSEvent) { canvas.map { $0.mouseUp(with: event) } ?? super.mouseUp(with: event) }
-    override func resetCursorRects() {
-        if let canvas { addCursorRect(bounds, cursor: canvas.cursor) } else { super.resetCursorRects() }
-    }
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { canvas?.draggingEntered(sender) ?? [] }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { canvas?.draggingUpdated(sender) ?? [] }
+    override func draggingExited(_ sender: NSDraggingInfo?) { canvas?.draggingExited(sender) }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool { canvas?.performDragOperation(sender) ?? false }
 }
 
 /// Keeps editors alive while their windows are open.
@@ -684,7 +791,9 @@ final class EditorManager {
     private var controllers: [EditorWindowController] = []
 
     func open(_ capture: Capture) {
-        if let existing = controllers.first(where: { $0.capture === capture }) {
+        if let existing = controllers.first(where: {
+            $0.capture === capture || (capture.historyID != nil && $0.capture.historyID == capture.historyID)
+        }) {
             existing.window?.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return

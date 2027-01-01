@@ -1,14 +1,14 @@
 import AppKit
 import SwiftUI
 
-/// An optional stand-in for ⇧⌘5: Shotput's three captures beside macOS's own recorder. Picking
+/// An optional stand-in for ⇧⌘5: Shotput's captures beside macOS's own recorder. Picking
 /// a capture starts it at once; picking a recording opens macOS's toolbar in that mode and leaves
 /// the recording entirely to macOS. The bar takes the keyboard without bringing Shotput forward,
-/// so 1 to 5, Return and Esc work over whatever app is in front.
+/// so 1 to 6, Return and Esc work over whatever app is in front.
 @MainActor
 final class CaptureBar {
     enum Mode: String, CaseIterable, Identifiable {
-        case area, window, screen, recordArea, recordScreen
+        case area, window, screen, scroll, recordArea, recordScreen
 
         var id: String { rawValue }
         var records: Bool { self == .recordArea || self == .recordScreen }
@@ -16,19 +16,21 @@ final class CaptureBar {
 
         var title: String {
             switch self {
-            case .area, .recordArea: "Area"
-            case .window: "Window"
-            case .screen, .recordScreen: "Screen"
+            case .area, .recordArea: L("Area")
+            case .window: L("Window")
+            case .screen, .recordScreen: L("Screen")
+            case .scroll: L("Scrolling")
             }
         }
 
         var help: String {
             switch self {
-            case .area: "Capture an area"
-            case .window: "Capture a window"
-            case .screen: "Capture the screen"
-            case .recordArea: "Record an area with macOS"
-            case .recordScreen: "Record the screen with macOS"
+            case .area: L("Capture an area")
+            case .window: L("Capture a window")
+            case .screen: L("Capture the screen")
+            case .scroll: L("Capture a scrolling area")
+            case .recordArea: L("Record an area with macOS")
+            case .recordScreen: L("Record the screen with macOS")
             }
         }
 
@@ -37,6 +39,7 @@ final class CaptureBar {
             case .area, .recordArea: .areaDashed
             case .window: .window
             case .screen, .recordScreen: .screen
+            case .scroll: .scroll
             }
         }
 
@@ -46,6 +49,7 @@ final class CaptureBar {
             case .area: CaptureCoordinator.shared.capture(.area)
             case .window: CaptureCoordinator.shared.capture(.window)
             case .screen: CaptureCoordinator.shared.capture(.screen)
+            case .scroll: CaptureCoordinator.shared.capture(.area, for: .scroll)
             case .recordArea: SystemScreenshots.openToolbar(recording: .area)
             case .recordScreen: SystemScreenshots.openToolbar(recording: .screen)
             }
@@ -135,6 +139,13 @@ final class CaptureBar {
 
     private func pick(_ mode: Mode) {
         lastMode = mode
+        guard mode.records else {
+            // Shotput leaves its own panels out of its stills, so a capture needn't wait for the
+            // bar to fade.
+            close()
+            mode.perform()
+            return
+        }
         close { mode.perform() }
     }
 
@@ -194,9 +205,9 @@ struct CaptureBarView: View {
             .padding(.horizontal, 8)
 
             separator
-            group("Capture", [.area, .window, .screen])
+            group(L("Capture"), [.area, .window, .screen, .scroll])
             separator
-            group("Record", [.recordArea, .recordScreen])
+            group(L("Record"), [.recordArea, .recordScreen])
         }
         .padding(.vertical, 6)
         .padding(.leading, 2)

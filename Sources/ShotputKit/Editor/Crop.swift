@@ -45,40 +45,57 @@ struct CropState: Equatable {
 
 /// Where the image has strong straight edges, such as a window border or a panel's side, so the
 /// crop box can snap to them.
-enum EdgeFinder {
+final class EdgeFinder {
+    let base: CGImage
+    private let queue = DispatchQueue(label: "Shotput.crop", qos: .userInitiated)
+    private var result: (xs: [CGFloat], ys: [CGFloat]) = ([], [])
+
+    init(base: CGImage, scale: CGFloat) {
+        self.base = base
+        queue.async { [self] in
+            let found = Self.edges(in: base, scale: scale)
+            result = (found.xs + [0, CGFloat(base.width) / scale], found.ys + [0, CGFloat(base.height) / scale])
+        }
+    }
+
+    // Even a drag that starts as Crop opens should snap to the same edges.
+    var candidates: (xs: [CGFloat], ys: [CGFloat]) { queue.sync { result } }
+
     /// - Returns: Candidate x and y positions in image points.
     static func edges(in image: CGImage, scale: CGFloat) -> (xs: [CGFloat], ys: [CGFloat]) {
         // Work on a small greyscale copy: fast, and fine detail does not make a useful edge.
         let factor = min(1, 900 / CGFloat(max(image.width, image.height)))
         let width = max(Int(CGFloat(image.width) * factor), 2)
         let height = max(Int(CGFloat(image.height) * factor), 2)
-        var pixels = [UInt8](repeating: 0, count: width * height)
         guard let ctx = CGContext(
-            data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
             space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue
         ) else { return ([], []) }
         ctx.interpolationQuality = .medium
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        guard let pixels = ctx.data?.assumingMemoryBound(to: UInt8.self) else { return ([], []) }
+        defer { withExtendedLifetime(ctx) {} }
         // The bitmap's first row is the image's top, matching the editor's top-left origin.
         func lum(_ x: Int, _ y: Int) -> Int { Int(pixels[y * width + x]) }
 
         // Back to whole pixels of the full image, so a snapped crop lands exactly on the edge.
         func points(_ small: Int) -> CGFloat { (CGFloat(small) / factor).rounded() / scale }
+        let vertical = max(height / 6, 12), horizontal = max(width / 6, 12)
         var xs: [CGFloat] = []
         for x in 1 ..< width {
-            var run = 0, best = 0
+            var run = 0
             for y in 0 ..< height {
-                if abs(lum(x, y) - lum(x - 1, y)) > 9 { run += 1; best = max(best, run) } else { run = 0 }
+                run = abs(lum(x, y) - lum(x - 1, y)) > 9 ? run + 1 : 0
+                if run >= vertical { xs.append(points(x)); break }
             }
-            if best >= max(height / 6, 12) { xs.append(points(x)) }
         }
         var ys: [CGFloat] = []
         for y in 1 ..< height {
-            var run = 0, best = 0
+            var run = 0
             for x in 0 ..< width {
-                if abs(lum(x, y) - lum(x, y - 1)) > 9 { run += 1; best = max(best, run) } else { run = 0 }
+                run = abs(lum(x, y) - lum(x, y - 1)) > 9 ? run + 1 : 0
+                if run >= horizontal { ys.append(points(y)); break }
             }
-            if best >= max(width / 6, 12) { ys.append(points(y)) }
         }
         return (xs, ys)
     }
@@ -124,6 +141,32 @@ enum ImageOps {
         }
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
         return ctx.makeImage()
+    }
+
+    /// The image under the quarter turns and mirroring in `t`, leaving out its scale and offset.
+    /// The same image when there are none.
+    static func turned(_ image: CGImage, by t: CGAffineTransform) -> CGImage? {
+        var result: CGImage? = image
+        let mirrorsX, mirrorsY: Bool
+        if abs(t.b) > abs(t.a) {
+            result = rotated(image, clockwise: true)
+            (mirrorsX, mirrorsY) = (t.c > 0, t.b < 0)
+        } else {
+            (mirrorsX, mirrorsY) = (t.a < 0, t.d < 0)
+        }
+        if mirrorsX { result = result.flatMap { flipped($0, horizontally: true) } }
+        if mirrorsY { result = result.flatMap { flipped($0, horizontally: false) } }
+        return result
+    }
+
+    /// Where `turned` takes a point of an image this size.
+    static func turn(_ t: CGAffineTransform, size: CGSize) -> CGAffineTransform {
+        func sign(_ value: CGFloat) -> CGFloat { value < 0 ? -1 : 1 }
+        let turn = abs(t.b) > abs(t.a)
+            ? CGAffineTransform(a: 0, b: sign(t.b), c: sign(t.c), d: 0, tx: 0, ty: 0)
+            : CGAffineTransform(a: sign(t.a), b: 0, c: 0, d: sign(t.d), tx: 0, ty: 0)
+        let box = CGRect(origin: .zero, size: size).applying(turn)
+        return turn.concatenating(CGAffineTransform(translationX: -box.minX, y: -box.minY))
     }
 
     static func resampled(_ image: CGImage, width: Int, height: Int) -> CGImage? {

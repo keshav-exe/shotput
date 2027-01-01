@@ -118,6 +118,7 @@ final class MacScreenshotWatcher {
     /// quits a few seconds after each session.
     private static let systemUI = "com.apple.screencaptureui"
     private var appsObservation: NSKeyValueObservation?
+    private var wasSystemUIRunning = false
     /// Whether the session macOS is running, or ran moments ago, shows its own thumbnail. Files
     /// it saves then have had their preview, so Shotput leaves them alone.
     private var sessionShowsThumbnail = false
@@ -125,15 +126,23 @@ final class MacScreenshotWatcher {
     /// Set while Shotput has handed a session to macOS's toolbar with the thumbnail turned back on.
     private var handOffUntil: Date?
 
-    private init() {
+    private init() {}
+
+    private func watchSystemUI() {
         // Keyed off the app list, which changes only as apps start and quit: nothing polls.
-        var wasRunning = Self.systemUIRunning
+        wasSystemUIRunning = Self.systemUIRunning
+        if wasSystemUIRunning {
+            systemSessionBegan()
+        } else {
+            sessionShowsThumbnail = false
+            sessionEnded = nil
+        }
         appsObservation = NSWorkspace.shared.observe(\.runningApplications) { [weak self] _, _ in
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self, self.appsObservation != nil else { return }
                 let running = Self.systemUIRunning
-                guard running != wasRunning else { return }
-                wasRunning = running
+                guard running != self.wasSystemUIRunning else { return }
+                self.wasSystemUIRunning = running
                 running ? self.systemSessionBegan() : self.systemSessionEnded()
             }
         }
@@ -152,6 +161,7 @@ final class MacScreenshotWatcher {
         sessionEnded = Date()
         handOffUntil = nil
         syncThumbnail()
+        if source == nil { appsObservation = nil }
     }
 
     private var macOSShowedThumbnail: Bool {
@@ -190,10 +200,13 @@ final class MacScreenshotWatcher {
         guard UserDefaults.standard.bool(forKey: Settings.Key.restoresMacThumbnail) else { return }
         // The session ends when macOS's UI quits. If it never starts, give up after a while.
         handOffUntil = Date().addingTimeInterval(20)
+        if appsObservation == nil { watchSystemUI() }
         SystemScreenshots.showsThumbnail = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 21) { [weak self] in
-            guard let self, !Self.systemUIRunning else { return }
+            guard let self, !Self.systemUIRunning, self.handOffUntil.map({ $0 <= Date() }) ?? true else { return }
+            self.handOffUntil = nil
             self.syncThumbnail()
+            if self.source == nil { self.appsObservation = nil }
         }
     }
 
@@ -226,11 +239,13 @@ final class MacScreenshotWatcher {
         source.setCancelHandler { close(descriptor) }
         source.resume()
         self.source = source
+        watchSystemUI()
         syncThumbnail()
         return true
     }
 
     func stop() {
+        if handOffUntil == nil { appsObservation = nil }
         source?.cancel()
         source = nil
         pendingScan?.cancel()

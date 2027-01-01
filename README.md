@@ -68,17 +68,20 @@ covers every shortcut below.
 | Capture area and annotate | ⌃⌥⌘D | Same, then the editor opens where you captured. |
 | Capture window | ⌃⌥⌘W | Click a window. You get it alone, with clean corners. |
 | Capture screen | ⌃⌥⌘S | The display under the pointer. |
+| Capture a scrolling area | ⌃⌥⌘L | Drag an area, scroll it, and the whole page comes out as one image. |
+| Capture history | ⌃⌥⌘H | Every recent capture, to copy, drag or annotate again. |
+| Capture area after a timer | none | Drag an area, get a menu or hover ready, and it's captured after the count. |
 | Annotate last capture | ⌃⌥⌘E | Opens the most recent capture in the editor. |
-| Copy text from area | ⌃⌥⌘T | Drag over text and it is copied as text, read on your Mac. |
+| Copy text from area | ⌃⌥⌘T | Drag over text and it is copied as text, read on your Mac. Over a QR code or barcode, you get what it says. |
 | Repeat last area | none | Captures the same area again, with no selection. |
 | Annotate clipboard image | none | Opens the image on the clipboard in the editor. |
 
-Change any of them in Settings. Pressing a capture shortcut again while selecting backs out, so
+Change any of them in Settings. Pressing the same capture shortcut again while selecting backs out, so
 one button both starts and cancels. A second copy of the same shortcut within 0.4 seconds is
 ignored, since some mouse utilities send a button's keystroke twice.
 
 Launchers and Smart Actions can also open links: `shotput://area`, `shotput://annotate`,
-`shotput://window`, `shotput://text`, `shotput://last`, `shotput://clipboard`,
+`shotput://window`, `shotput://text`, `shotput://scroll`, `shotput://timer`, `shotput://history`, `shotput://last`, `shotput://clipboard`,
 `shotput://bar`, `shotput://settings`. Turn links off under Settings → General.
 
 ## Selecting
@@ -87,10 +90,24 @@ Launchers and Smart Actions can also open links: `shotput://area`, `shotput://an
 - The crosshair snaps to window edges and corners, the menu bar, and the Dock. The guides turn
   blue when snapped. Hold ⌘ to place freely.
 - Click without dragging to capture the window under the pointer.
-- Space switches between area and window. Picking a window shows a pointing hand, and the
-  window under it gets a bright outline. While dragging, hold Space to move the selection and
-  Shift to keep it square.
+- Switch between area, window and screen at any time: click the bar at the foot of the display,
+  press Tab (Shift Tab goes back), or 1, 2 and 3. Space flips between area and window, as it does
+  in macOS. Return captures the window or screen that's lit up.
+- Another capture shortcut switches too. Start with Capture area, press Capture window, and you're
+  picking a window; press Copy text from area, and the selection is copied as text.
+- While dragging, hold Space to move the selection and Shift to keep it square. Arrow keys move
+  the crosshair one point at a time, ten with Shift, mid-drag as well.
+- Press R to hold the selection to a shape: 1:1, 4:3, 16:9 or 9:16, then back to any shape.
+- The loupe shows the colour under the crosshair. Press C to copy it as hex.
 - Esc or a right click cancels.
+
+### Scrolling captures
+
+Press ⌃⌥⌘L, drag over the part that scrolls, then scroll it yourself at any speed you like. A
+small picture beside the area grows as you go. Return finishes and Esc cancels, without leaving the app
+you're in. Scroll up as well as down; fixed headers and footers appear once. If you go too fast
+for two views to overlap, it says so and waits for you to come back. Blank stretches longer than
+the area, and pages that animate all over, can't be joined.
 
 ## After a capture
 
@@ -98,6 +115,8 @@ The image is on the clipboard straight away, so you can paste without waiting. A
 then lands in the corner you pick under Settings → Capture (bottom right to start with).
 
 - Click it to annotate.
+- Point at it for its dock: annotate, copy, save, float and pin. The name of the one under the
+  pointer shows above it.
 - Drag it into any app as a file, or up to the notch to pin it.
 - Float it: the screenshot stays on screen above every window until you close it.
 - Right-click for the rest, including closing every preview at once.
@@ -106,6 +125,17 @@ then lands in the corner you pick under Settings → Capture (bottom right to st
 
 Take several in a row and they stack in the corner, the newest in front. Point at the stack and
 it fans out so each one is in reach; click one to bring it to the front.
+
+Right-click a preview and choose Save and Copy Path, or ⌥-click Save, to paste the file's path into
+a terminal. Settings → Output can put the path beside the picture on the clipboard every time.
+
+### History
+
+⌃⌥⌘H opens your recent captures along the foot of the screen. Just type to search by app, by day, or
+by the words in the picture. Return copies, ⌘Return annotates, Space previews, and the rest is in
+the right-click menu. Drag one out as a file, or ⌘-click several. Captures are kept for a week
+unless you change it under Settings → Capture, up to 200 of them and 1 GB, and only on this Mac.
+There you can also turn history off or clear it.
 
 ### Floating screenshots
 
@@ -138,7 +168,7 @@ separately.
 - **Optionally, the capture bar on ⇧⌘5.** Off unless you turn on Settings → Shortcuts → Open the
   capture bar with ⇧⌘5. The bar puts Shotput's area, window and screen captures beside macOS's
   own recorder: Record opens macOS's toolbar in that mode, and the recording, its thumbnail and
-  its stop button are all macOS's. Press 1 to 5 to pick, Return for the last one, Esc to close.
+  its stop button are all macOS's. Press 1 to 6 to pick, Return for the last one, Esc to close.
 
 ## Pins
 
@@ -197,6 +227,7 @@ Right-click the icon for captures, Settings, Check for Updates, and Quit.
 | Text | T | Return finishes, Shift Return adds a line. Plain, outlined, or on a label. |
 | Redact | B | Pixelate, Blur (secure), Blur (smooth) or Black out, with a strength. |
 | Spotlight | S | Dims everything but the areas you mark. |
+| Magnifier | M | Drag over a detail and an enlarged copy of it appears in a loupe. Move and resize the loupe or the area it shows; round or rectangular. |
 | Step number | N | Counts up on each click. Filled, ring or square. |
 | Pen | P | Sketch a line, arrow, rectangle, or circle and it becomes one. ⌘Z keeps the sketch. |
 | Highlighter | H | A translucent marker that multiplies into the image, so text under it stays sharp. Drag across a line of text and it settles into a straight, level band; Shift draws it straight. |
@@ -215,8 +246,9 @@ edge to set where it wraps, and double-click the handle to put it back on one li
 
 Marks can go past the screenshot's edge, and you can draw in the space around it too. The canvas
 grows to take them in, and the extra space is transparent when you copy or save (a checkerboard in
-the editor shows where). A mark that stays on the screenshot is still cut at its edge, redaction
-and spotlight work on the screenshot alone, and a crop cuts off whatever reached past it.
+the editor shows where). A mark that stays on the screenshot is still cut at its edge, spotlight
+works on the screenshot alone, redaction also covers pictures and marks under it, and a crop cuts
+off whatever reached past it.
 
 Shift-click marks, drag a box around them with the select tool, or press ⌘A to select several,
 then move, restyle, duplicate or delete them together. A moved mark snaps to the edges and centres
@@ -225,6 +257,15 @@ The Arrange menu brings marks forward (⌘]) or sends them back (⌘[), all the 
 them up or spaces them evenly; with one mark selected, Align lines it up with the screenshot.
 ⌘C copies the image and the selected marks with it, so ⌘V pastes them as marks in this editor or
 another one; ⌘X cuts just the marks.
+
+**Cover Secrets** (⇧⌘B) reads the screenshot on your Mac and redacts what looks private: email
+addresses, phone and card numbers, IP addresses, API keys, tokens, passwords and private keys. The
+covers are ordinary redactions, so you can move, restyle or delete them, and one ⌘Z removes them
+all. It's a helper, not a guarantee, so look before you share.
+
+To combine pictures, drop them on the editor, paste them, or choose File > Add Image. Drop one near
+an edge and it lines up beside the screenshot at a matching size, and several line up in a row; drop it in the middle and it's a
+mark like any other.
 
 While you draw a shape or a line, a label shows its size or length in pixels. Hold Space and drag
 to move around a zoomed-in screenshot. The colour popover keeps your last five custom colours and
@@ -237,7 +278,9 @@ it.
 
 **C** crops. Pick freeform, the original ratio, square or a common ratio, rotate or flip, or type
 an exact size in pixels. The crop snaps to edges in the image (hold ⌘ to switch that for one
-drag), and Revert to Original undoes every crop.
+drag), and Revert to Original undoes every crop. Grab any side or corner, hold Shift to keep the
+box's shape or ⌥ to keep its centre, and nudge it with the arrow keys (⌥ and the arrows resize it).
+Double-click or Return crops.
 
 The toolbar's Background button opens a sidebar laid out like CleanShot X's, in Liquid Glass:
 gradients, wallpapers (your desktop as it is right now, the macOS desktop pictures, and pictures
@@ -258,7 +301,7 @@ or pin it.
 | Tab | What you can change |
 |---|---|
 | General | Open at login, the menu bar icon, the capture sound, previews for macOS screenshots, links, and a reset. |
-| Capture | The magnifier and its zoom (scroll while selecting to change it), edge snapping, selection hints, what follows a capture, where the preview sits and how long it stays, window shadows, a wallpaper or colour behind window captures, the pointer in screen captures, and whether Shotput's own windows can be captured. |
+| Capture | The magnifier and its zoom (scroll while selecting to change it), edge snapping, selection hints, what follows a capture, where the preview sits and how long it stays, window shadows, a wallpaper or colour behind window captures, the pointer and the desktop icons in captures, how long history is kept, the timer, and whether Shotput's own windows can be captured. |
 | Editor | What Esc does, whether ⌘C also closes, turning sketches into shapes, and how text recognition joins lines. |
 | Output | Standard resolution, the save folder, saving every capture, PNG, JPEG or HEIC with a quality slider, and a file name template such as `%n %Y-%m-%d %H.%M.%S`. |
 | Pins | Where drags go (the notch or the menu bar icon), files from other apps, the pin shortcut, and ⌘X to cut in Finder. |
@@ -282,7 +325,8 @@ or pin it.
 - Idle, it uses no CPU and about 20 MB of memory. Hotkeys are event driven and nothing polls.
   Pointer moves far from the notch are ignored at once, and a drag is only watched until it's
   clear it carries nothing.
-- Copies made for dragging and pinning are cleared when Shotput quits.
+- Copies made for dragging and pinning are cleared when Shotput quits. History stays until it's due
+  to go, or you clear it.
 - One dependency, Sparkle, for updates. Everything else is Swift, AppKit, and ScreenCaptureKit.
 
 ## Development
